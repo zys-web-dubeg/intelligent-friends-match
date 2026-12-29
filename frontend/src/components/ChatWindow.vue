@@ -40,7 +40,7 @@
           </div>
           <div class="message-content">
             <div class="message-bubble">
-              <span v-html="message.content"></span>
+              <span>{{ message.content }}</span>
               <span
                   class="loading-dots"
                   v-if="message.isThinking || message.isTyping"
@@ -54,16 +54,23 @@
         </div>
       </div>
       <div class="input-container">
+        <EmojiPicker :disabled="isSending" @select="insertEmoji" />
         <el-input
+            ref="messageInputRef"
             v-model="inputMessage"
             placeholder="请输入消息..."
-            @keyup.enter="sendMessage"
+            aria-label="输入 AI 对话消息"
+            @keydown.enter.exact="handleEnter"
+            @blur="rememberSelection"
+            @select="rememberSelection"
+            :disabled="isSending"
             class="chat-input"
         ></el-input>
-        <el-button @click="sendMessage" :disabled="isSending || !inputMessage.trim()" type="primary" class="send-btn"
+        <el-button @click="sendMessage" :disabled="isSending || !inputMessage.trim() || isMessageTooLong(inputMessage)" type="primary" class="send-btn" aria-label="发送消息"
         ><i class="fa-solid fa-paper-plane"></i></el-button
         >
       </div>
+      <p class="composer-hint" :class="{ 'is-too-long': isMessageTooLong(inputMessage) }">{{ messageLength(inputMessage) }} / {{ MAX_MESSAGE_LENGTH }} 字符</p>
     </div>
   </AppLayout>
 </template>
@@ -76,6 +83,8 @@ import { v4 as uuidv4 } from 'uuid'
 import { ElMessage } from 'element-plus'
 import { getUser, logout } from '@/api/authService'
 import AppLayout from '@/layouts/AppLayout.vue'
+import EmojiPicker from '@/components/EmojiPicker.vue'
+import { useEmojiInput, MAX_MESSAGE_LENGTH, messageLength, isMessageTooLong } from '@/composables/useEmojiInput'
 import { agents, defaultAgentId } from '@/config/agents'
 import { recordRecentAgent } from '@/utils/recentAgents'
 
@@ -84,6 +93,8 @@ const route = useRoute()
 const messaggListRef = ref(null)
 const isSending = ref(false)
 const inputMessage = ref('')
+const messageInputRef = ref(null)
+const { rememberSelection, insertEmoji } = useEmojiInput(inputMessage, messageInputRef)
 
 const currentAgentId = ref(agents.some(agent => agent.id === route.query.agent) ? route.query.agent : defaultAgentId)
 
@@ -150,10 +161,21 @@ const hello = () => {
 }
 
 const sendMessage = () => {
+  if (isSending.value) return
+  if (isMessageTooLong(inputMessage.value)) {
+    ElMessage.warning(`消息最多 ${MAX_MESSAGE_LENGTH} 个字符`)
+    return
+  }
   if (inputMessage.value.trim()) {
     sendRequest(inputMessage.value.trim())
     inputMessage.value = ''
   }
+}
+
+const handleEnter = (event) => {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  sendMessage()
 }
 
 const sendRequest = (message) => {
@@ -431,12 +453,15 @@ hello()
 }
 
 .message-content {
+  min-width: 0;
   flex: 1;
   display: flex;
   flex-direction: column;
 }
 
 .message-bubble {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   padding: 12px 16px;
   border-radius: 16px;
   background: rgba(255, 255, 255, 0.1);
@@ -493,6 +518,7 @@ hello()
 }
 
 .input-container {
+  align-items: center;
   display: flex;
   gap: 12px;
   padding: 20px 24px;
@@ -502,7 +528,11 @@ hello()
 
 .chat-input {
   flex: 1;
+  min-width: 0;
 }
+
+.composer-hint { margin: 0; padding: 0 24px 12px; color: #a8b5c9; background: rgb(255 255 255 / 5%); font-size: 12px; }
+.composer-hint.is-too-long { color: #fda4af; }
 
 .send-btn {
   width: 48px;

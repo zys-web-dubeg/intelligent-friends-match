@@ -1,6 +1,7 @@
 package com.ithuangma.java.ai.langchain4j.interceptor;
 
 import com.ithuangma.java.ai.langchain4j.util.JwtUtils;
+import com.ithuangma.java.ai.langchain4j.Service.UserPresenceService;
 import io.jsonwebtoken.Claims;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -9,6 +10,11 @@ import org.springframework.web.servlet.HandlerInterceptor;
 
 @Component
 public class JwtInterceptor implements HandlerInterceptor {
+    private final UserPresenceService userPresenceService;
+
+    public JwtInterceptor(UserPresenceService userPresenceService) {
+        this.userPresenceService = userPresenceService;
+    }
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
@@ -19,6 +25,7 @@ public class JwtInterceptor implements HandlerInterceptor {
                 Claims claims = JwtUtils.parseToken(token);
                 request.setAttribute("userId", claims.get("userId", Long.class));
                 request.setAttribute("username", claims.get("username", String.class));
+                userPresenceService.touchActive(claims.get("userId", Long.class));
                 return true;
             }
         }

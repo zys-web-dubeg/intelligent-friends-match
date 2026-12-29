@@ -3,6 +3,7 @@ package com.ithuangma.java.ai.langchain4j.Service.Impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.ithuangma.java.ai.langchain4j.Service.UserService;
+import com.ithuangma.java.ai.langchain4j.Service.UserPresenceService;
 import com.ithuangma.java.ai.langchain4j.common.ErrorCode;
 import com.ithuangma.java.ai.langchain4j.entity.User;
 import com.ithuangma.java.ai.langchain4j.exception.BusinessException;
@@ -19,6 +20,11 @@ import java.util.regex.Pattern;
 @Service
 @Slf4j
 public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements UserService {
+    private final UserPresenceService userPresenceService;
+
+    public UserServiceImpl(UserPresenceService userPresenceService) {
+        this.userPresenceService = userPresenceService;
+    }
 
     private static final String SALT = "songsong";
 
@@ -62,6 +68,9 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         if (!user.getPassword().equals(encryptedInputPassword)) {
             throw new BusinessException("用户名或密码错误", ErrorCode.AUTH_ERROR.getCode(), "密码不正确");
         }
+        userPresenceService.touchActive(user.getId());
+        user.setOnlineStatus("invisible".equals(user.getOnlineStatus()) ? "invisible" : "online");
+        user.setLastActiveTime(LocalDateTime.now());
         return user;
     }
 

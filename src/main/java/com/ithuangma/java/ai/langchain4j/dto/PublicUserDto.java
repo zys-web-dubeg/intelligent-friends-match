@@ -1,4 +1,6 @@
 package com.ithuangma.java.ai.langchain4j.dto;
 
-public record PublicUserDto(Long id, String username) {
+import java.time.OffsetDateTime;
+
+public record PublicUserDto(Long id, String username, String onlineStatus, OffsetDateTime lastActiveTime) {
 }

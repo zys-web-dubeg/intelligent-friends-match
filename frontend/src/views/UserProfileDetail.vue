@@ -15,6 +15,7 @@
           <div class="identity">
             <p class="eyebrow">伙伴资料 <span v-if="isSelf">· 我自己</span></p>
             <h1>{{ username }}</h1>
+            <OnlineStatus :user="presenceUsers[route.params.userId]" />
             <p>{{ profile?.mbtiType?.trim() || 'MBTI 暂未填写' }}</p>
           </div>
           <RouterLink v-if="isSelf" class="primary-link" to="/user-profile?edit=true">编辑我的画像</RouterLink>
@@ -58,7 +59,8 @@
 
             <section class="detail-panel future-actions" aria-labelledby="more-actions-title">
               <h2 id="more-actions-title">更多伙伴操作</h2>
-              <p>以下能力将在后续阶段开放。</p>
+              <p>分组、举报和拉黑可查看交互预览。</p>
+              <PartnerActions v-if="!isSelf" :user-id="route.params.userId" :username="username" />
               <div v-for="action in futureActions" :key="action.label" class="future-action">
                 <el-button disabled :title="action.note">{{ action.label }}</el-button>
                 <small>{{ action.note }}</small>
@@ -87,6 +89,9 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import AppLayout from '@/layouts/AppLayout.vue'
+import OnlineStatus from '@/components/OnlineStatus.vue'
+import PartnerActions from '@/components/PartnerActions.vue'
+import { useUserPresence } from '@/composables/useUserPresence'
 import { getUser } from '@/api/authService'
 import { getUserById } from '@/api/userService'
 import { getUserProfile } from '@/api/userProfileService'
@@ -97,6 +102,7 @@ const route = useRoute()
 const router = useRouter()
 const currentUser = getUser()
 const user = ref(null)
+const { presenceUsers } = useUserPresence(() => user.value ? [user.value.id] : [])
 const profile = ref(null)
 const loading = ref(true)
 const pageError = ref('')
@@ -122,10 +128,7 @@ const detailFields = [
   { key: 'communicationStyle', label: '沟通风格' }, { key: 'preferences', label: '交友偏好' },
 ]
 const futureActions = [
-  { label: '加入分组', note: '阶段 3 开放伙伴分组' },
   { label: 'AI 破冰话题', note: '阶段 5 开放话题生成' },
-  { label: '举报用户', note: '阶段 6 开放举报处理' },
-  { label: '拉黑用户', note: '阶段 6 开放屏蔽管理' },
 ]
 const username = computed(() => user.value?.username?.trim() || '伙伴 ' + route.params.userId)
 const tags = computed(() => parseProfileTags(profile.value?.tags))

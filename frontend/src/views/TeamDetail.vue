@@ -1,11 +1,8 @@
 <template>
   <div class="team-detail-page">
+    <PageNavigation back-to="/teams" back-label="返回队伍列表" />
     <!-- 页面头部 -->
     <div class="page-header glass-effect">
-      <el-button class="back-btn" @click="$router.push('/teams')">
-        <i class="fa-solid fa-arrow-left"></i>
-        <span>返回</span>
-      </el-button>
       <div class="header-info">
         <h2>{{ team?.name || '队伍详情' }}</h2>
         <p>成员数：{{ visibleMembers.length }}</p>
@@ -17,7 +14,7 @@
 
     <el-row :gutter="24">
       <!-- 左侧：队伍信息和成员 -->
-      <el-col :span="8">
+      <el-col :xs="24" :md="8">
         <!-- 队伍信息卡片 -->
         <div class="info-card glass-effect team-info-card">
           <div class="card-header info-header">
@@ -66,6 +63,7 @@
               </div>
               <div class="member-info">
                 <span class="member-name">{{ member.nickname || `用户${member.userId}` }}</span>
+                <OnlineStatus v-if="member.senderType !== 'AI'" :user="presenceUsers[member.userId]" />
                 <span class="member-role" :class="{ admin: member.role === 'admin', ai: member.senderType === 'AI' }">
                   {{ member.senderType === 'AI' ? 'AI助手' : (member.role === 'admin' ? '管理员' : '成员') }}
                 </span>
@@ -76,7 +74,7 @@
       </el-col>
 
       <!-- 右侧：聊天区域 -->
-      <el-col :span="16">
+      <el-col :xs="24" :md="16">
         <div class="chat-card glass-effect">
           <div class="card-header">
             <div class="header-icon chat">
@@ -89,6 +87,10 @@
             </div>
           </div>
           <div class="chat-messages" ref="messageContainer">
+            <div v-if="historyError" class="history-notice" role="alert">
+              {{ historyError }}
+              <el-button size="small" @click="loadHistory">重试历史记录</el-button>
+            </div>
             <div 
               v-for="(msg, index) in messages"
               :key="index" 
@@ -117,23 +119,30 @@
           </div>
           <div class="chat-input">
             <div class="input-wrapper">
-              <i class="fa-solid fa-comment input-icon"></i>
+              <EmojiPicker :disabled="!wsConnected" @select="insertEmoji" />
               <el-input
+                ref="messageInputRef"
                 v-model="inputMessage"
                 placeholder="输入消息..."
+                aria-label="输入队伍消息"
                 :disabled="!wsConnected"
-                @keyup.enter="sendMessage"
+                @keydown.enter.exact="handleEnter"
+                @blur="rememberSelection"
+                @select="rememberSelection"
                 clearable
                 class="message-input"
               >
                 <template #append>
-                  <el-button class="send-btn" @click="sendMessage" :disabled="!wsConnected || !inputMessage.trim()">
+                  <el-button class="send-btn" @click="sendMessage" :disabled="!wsConnected || !inputMessage.trim() || isMessageTooLong(inputMessage)">
                     <i class="fa-solid fa-paper-plane"></i>
                     <span>发送</span>
                   </el-button>
                 </template>
               </el-input>
             </div>
+            <p class="composer-hint" :class="{ 'is-too-long': isMessageTooLong(inputMessage) }">
+              {{ messageLength(inputMessage) }} / {{ MAX_MESSAGE_LENGTH }} 字符 · {{ wsConnected ? 'Enter 发送' : '连接恢复后可发送，已输入内容会保留' }}
+            </p>
           </div>
         </div>
       </el-col>
@@ -143,22 +152,29 @@
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { getTeamMembers } from '@/api/teamService'
 import wsService from '@/api/websocket'
 import { getUser } from '@/api/authService'
 import apiClient from '@/api/httpClient'
 import { ElMessage } from 'element-plus'
 import { getUserProfilesBatch } from '@/api/userProfileService'
-import { getUsersBatch } from '@/api/userService'
+import { getUsersBatch, getUserById } from '@/api/userService'
+import { getTeamChatHistory } from '@/api/chatHistoryService'
+import PageNavigation from '@/components/PageNavigation.vue'
+import EmojiPicker from '@/components/EmojiPicker.vue'
+import OnlineStatus from '@/components/OnlineStatus.vue'
+import { useUserPresence } from '@/composables/useUserPresence'
+import { useEmojiInput, MAX_MESSAGE_LENGTH, messageLength, isMessageTooLong } from '@/composables/useEmojiInput'
 
 const route = useRoute()
-const router = useRouter()
 const teamId = route.params.id
 const user = getUser()
 
 const team = ref(null)
 const members = ref([])
+const { presenceUsers, refreshPresence } = useUserPresence(() => members.value.map(member => member.userId))
+let disposed = false
 const visibleMembers = computed(() => [
   {
     id: 'ai_assistant',
@@ -171,6 +187,9 @@ const visibleMembers = computed(() => [
 ])
 const messages = ref([])
 const inputMessage = ref('')
+const messageInputRef = ref(null)
+const historyError = ref('')
+const { rememberSelection, insertEmoji } = useEmojiInput(inputMessage, messageInputRef)
 const wsConnected = ref(false)
 const messageContainer = ref(null)
 
@@ -231,6 +250,10 @@ const formatTime = (timestamp) => {
 const sendMessage = () => {
   const content = inputMessage.value.trim()
   if (!content || !wsConnected.value) return
+  if (isMessageTooLong(content)) {
+    ElMessage.warning(`消息最多 ${MAX_MESSAGE_LENGTH} 个字符`)
+    return
+  }
 
   // 立即在界面上显示用户发送的消息
   const userMessage = {
@@ -253,6 +276,35 @@ const sendMessage = () => {
     ElMessage.error('消息发送失败，请检查连接')
   } else {
     inputMessage.value = ''
+  }
+}
+
+const handleEnter = (event) => {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  sendMessage()
+}
+
+const loadHistory = async () => {
+  historyError.value = ''
+  try {
+    const response = await getTeamChatHistory(teamId)
+    if (disposed) return
+    const history = (Array.isArray(response.data) ? response.data : []).map(message => {
+      const member = members.value.find(item => String(item.userId) === String(message.senderId))
+      return { ...message, type: message.senderType === 'AI' ? 'AI_MESSAGE' : 'MESSAGE',
+        isMine: String(message.senderId) === String(user?.id),
+        senderName: member?.nickname || (String(message.senderId) === String(user?.id) ? user?.username : `用户${message.senderId}`),
+        senderAvatar: member?.avatar }
+    })
+    const pendingMessages = messages.value.filter(message => !message.isInitialAI)
+    const messageKey = message => `${message.senderId}:${new Date(message.timestamp).getTime()}:${message.content}`
+    const historyKeys = new Set(history.map(messageKey))
+    messages.value = [...history, ...pendingMessages.filter(message => !historyKeys.has(messageKey(message)))]
+    if (!messages.value.some(message => message.senderType === 'AI')) showInitialAIMessage()
+    scrollToBottom()
+  } catch {
+    if (!disposed) historyError.value = '历史记录加载失败，仍可接收新消息。'
   }
 }
 
@@ -323,9 +375,13 @@ onMounted(async () => {
     ElMessage.error(e.message || '获取成员列表失败')
   }
 
+  await loadHistory()
+  if (disposed) return
+
   // 注册WebSocket事件
   unbindConnect = wsService.on('connect', (data) => {
     wsConnected.value = true
+    refreshPresence()
     console.log('已连接到聊天服务器')
     // 可选：如果需要显示连接成功的系统消息，取消下面的注释
     // messages.value.push({type: 'SYSTEM', message: '已连接到聊天服务器', timestamp: Date.now()})
@@ -412,11 +468,14 @@ onMounted(async () => {
   })
 
   unbindError = wsService.on('error', (data) => {
+    if (!wsService.isConnected()) wsConnected.value = false
     ElMessage.error(data.message || '连接出错')
   })
 
   unbindClose = wsService.on('close', () => {
     wsConnected.value = false
+    aiThinking.value = false
+    refreshPresence()
     messages.value.push({type: 'SYSTEM', message: '连接已断开', timestamp: Date.now()})
     scrollToBottom()
   })
@@ -448,6 +507,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  disposed = true
   unbindConnect?.()
   unbindMessage?.()
   unbindSystem?.()
@@ -479,23 +539,6 @@ onUnmounted(() => {
   padding: 24px;
   border-radius: 16px;
   margin-bottom: 24px;
-}
-
-.back-btn {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 18px;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 10px;
-  color: #94a3b8;
-  transition: all 0.3s ease;
-}
-
-.back-btn:hover {
-  background: rgba(255, 255, 255, 0.12);
-  color: #f1f5f9;
 }
 
 .header-info h2 {
@@ -916,6 +959,8 @@ onUnmounted(() => {
 }
 
 .message-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   padding: 12px 16px;
   border-radius: 12px;
   background: rgba(255, 255, 255, 0.05);
@@ -943,6 +988,21 @@ onUnmounted(() => {
 
 .input-wrapper {
   position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.message-input { min-width: 0; }
+.composer-hint { margin: 8px 0 0; color: #a8b5c9; font-size: 12px; }
+.composer-hint.is-too-long { color: #fda4af; }
+.history-notice { color: #fcd34d; line-height: 1.7; margin-bottom: 12px; }
+
+@media (max-width: 767px) {
+  .team-detail-page { padding: 16px; }
+  .chat-card { margin-top: 20px; }
+  .chat-messages { padding: 8px; }
+  .message-content { max-width: 82%; }
 }
 
 .input-icon {
@@ -955,7 +1015,7 @@ onUnmounted(() => {
 }
 
 :deep(.message-input .el-input__wrapper) {
-  padding-left: 44px;
+  padding-left: 12px;
   border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.1);
   background: rgba(255, 255, 255, 0.05);

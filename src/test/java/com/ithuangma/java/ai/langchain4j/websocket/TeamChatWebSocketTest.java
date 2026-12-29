@@ -1,10 +1,77 @@
 package com.ithuangma.java.ai.langchain4j.websocket;
 
 import org.junit.jupiter.api.Test;
+import com.ithuangma.java.ai.langchain4j.Service.UserPresenceService;
+import com.ithuangma.java.ai.langchain4j.Story.ChatSession;
+import com.ithuangma.java.ai.langchain4j.util.JwtUtils;
+import jakarta.websocket.Session;
+import jakarta.websocket.RemoteEndpoint;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.mockito.ArgumentCaptor;
+import java.util.ArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.*;
 
 class TeamChatWebSocketTest {
+    @Test
+    void authenticatedConnectionTracksPresenceAndPreservesEmojiInStoredMessages() throws Exception {
+        MongoTemplate mongo = mock(MongoTemplate.class);
+        UserPresenceService presence = mock(UserPresenceService.class);
+        TeamChatWebSocket socket = new TeamChatWebSocket(mongo, mock(TeamAiTriggerPolicy.class), presence);
+        Session session = session(8L);
+        socket.onOpen(session, "phase2-test-team", "8");
+        try {
+            verify(presence).connected(8L, "connection-8");
+            ChatSession stored = ChatSession.builder().messages(new ArrayList<>()).participants(new ArrayList<>()).build();
+            when(mongo.findById("phase2-test-team", ChatSession.class, "chat_sessions")).thenReturn(stored);
+            socket.onMessage("{\"type\":\"MESSAGE\",\"content\":\"一起学习😀🎉❤️\"}", session);
+            assertEquals("一起学习😀🎉❤️", stored.getMessages().get(0).getContent());
+            verify(mongo).save(stored, "chat_sessions");
+            verify(presence).touchActive(8L);
+            verify(session.getBasicRemote()).sendText(contains("一起学习😀🎉❤️"));
+        } finally {
+            socket.onClose();
+        }
+        verify(presence).disconnected(8L, "connection-8");
+    }
+
+    @Test
+    void emptyAndOversizedMessagesAreRejectedBeforePersistence() throws Exception {
+        MongoTemplate mongo = mock(MongoTemplate.class);
+        TeamChatWebSocket socket = new TeamChatWebSocket(mongo, mock(TeamAiTriggerPolicy.class), mock(UserPresenceService.class));
+        Session session = session(8L);
+        socket.onOpen(session, "phase2-validation-team", "8");
+        try {
+            socket.onMessage("{\"content\":\"   \"}", session);
+            socket.onMessage("{\"content\":\"" + "😀".repeat(2001) + "\"}", session);
+            verifyNoInteractions(mongo);
+            ArgumentCaptor<String> replies = ArgumentCaptor.forClass(String.class);
+            verify(session.getBasicRemote(), times(3)).sendText(replies.capture());
+            assertTrue(replies.getAllValues().get(1).contains("ERROR"));
+            assertTrue(replies.getAllValues().get(2).contains("ERROR"));
+        } finally {
+            socket.onClose();
+        }
+    }
+
+    @Test
+    void tokenCannotSetAnotherUsersPresence() throws Exception {
+        UserPresenceService presence = mock(UserPresenceService.class);
+        TeamChatWebSocket socket = new TeamChatWebSocket(mock(MongoTemplate.class), mock(TeamAiTriggerPolicy.class), presence);
+        socket.onOpen(session(8L), "phase2-auth-team", "9");
+        socket.onClose();
+        verifyNoInteractions(presence);
+    }
+
+    private Session session(Long userId) throws Exception {
+        Session session = mock(Session.class);
+        when(session.getId()).thenReturn("connection-" + userId);
+        when(session.getQueryString()).thenReturn("token=" + JwtUtils.generateToken(userId, "测试伙伴"));
+        when(session.getBasicRemote()).thenReturn(mock(RemoteEndpoint.Basic.class));
+        return session;
+    }
 
     @Test
     void normalizeAiMessageRemovesRepeatedAssistantPrefixes() {

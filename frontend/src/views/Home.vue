@@ -48,6 +48,7 @@
                 <h3>{{ item.userProfile.username || '伙伴 ' + item.userProfile.userId }} <small v-if="item.userProfile.mbtiType">{{ item.userProfile.mbtiType }}</small></h3>
                 <p>{{ parseProfileTags(item.userProfile.tags).slice(0, 3).join(' · ') || '还未填写个人标签' }}</p>
                 <p class="partner-interest">{{ item.userProfile.interests?.trim() || '兴趣爱好待补充' }}</p>
+                <OnlineStatus :user="presenceUsers[item.userProfile.userId]" />
               </div>
               <span class="profile-arrow" aria-label="查看资料">→</span>
             </RouterLink>
@@ -128,6 +129,8 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AppLayout from '@/layouts/AppLayout.vue'
 import ProfileCompleteness from '@/components/ProfileCompleteness.vue'
+import OnlineStatus from '@/components/OnlineStatus.vue'
+import { useUserPresence } from '@/composables/useUserPresence'
 import { getUser } from '@/api/authService'
 import { getUserProfile } from '@/api/userProfileService'
 import { getUserById } from '@/api/userService'
@@ -142,6 +145,7 @@ const currentUser = getUser()
 const today = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(new Date())
 const profile = ref(null)
 const recommendations = ref([])
+const { presenceUsers } = useUserPresence(() => recommendations.value.map(item => item.userProfile.userId))
 const teams = ref([])
 const pendingCount = ref(0)
 const recentAgents = ref(getRecentAgents(currentUser?.id))

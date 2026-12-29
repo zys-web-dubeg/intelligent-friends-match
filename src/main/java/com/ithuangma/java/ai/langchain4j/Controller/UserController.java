@@ -6,6 +6,7 @@ import com.ithuangma.java.ai.langchain4j.Bean.RegisterForm;
 import com.ithuangma.java.ai.langchain4j.Bean.Result;
 import com.ithuangma.java.ai.langchain4j.Service.StatisticsService;
 import com.ithuangma.java.ai.langchain4j.Service.UserService;
+import com.ithuangma.java.ai.langchain4j.Service.UserPresenceService;
 import com.ithuangma.java.ai.langchain4j.entity.User;
 import com.ithuangma.java.ai.langchain4j.dto.PublicUserDto;
 import com.ithuangma.java.ai.langchain4j.util.JwtUtils;
@@ -30,6 +31,8 @@ import java.util.Random;
 @RequestMapping("/api/user")
 @Tag(name = "用户认证")
 public class UserController {
+    @Autowired
+    private UserPresenceService userPresenceService;
 
     @Autowired
     private UserService userService;
@@ -98,24 +101,30 @@ public class UserController {
     }
     @PostMapping("/batch")
     @Operation(summary = "批量获取用户信息")
-    public Result<List<User>> getUsersBatch(@RequestBody List<Long> userIds) {
+    public Result<List<PublicUserDto>> getUsersBatch(@RequestBody List<Long> userIds) {
+        if (userIds == null || userIds.stream().anyMatch(id -> id == null || id <= 0)) {
+            return Result.fail(400, "用户ID不合法");
+        }
+        if (userIds.isEmpty()) {
+            return Result.ok(List.of());
+        }
         try {
             // 使用MyBatis-Plus的in查询
             List<User> users = userService.list(new LambdaQueryWrapper<User>()
                     .in(User::getId, userIds));
-            return Result.ok(users);
+            return Result.ok(users.stream().map(userPresenceService::toPublicUser).toList());
         } catch (Exception e) {
-            return Result.fail(500, "获取用户信息失败: " + e.getMessage());
+            return Result.fail(500, "获取用户信息失败");
         }
     }
     @GetMapping("/list")
     @Operation(summary = "获取所有用户列表")
-    public Result<List<User>> getAllUsers() {
+    public Result<List<PublicUserDto>> getAllUsers() {
         try {
             List<User> users = userService.list();
-            return Result.ok(users);
+            return Result.ok(users.stream().map(userPresenceService::toPublicUser).toList());
         } catch (Exception e) {
-            return Result.fail(500, "获取用户列表失败: " + e.getMessage());
+            return Result.fail(500, "获取用户列表失败");
         }
     }
 
@@ -130,7 +139,7 @@ public class UserController {
             if (user == null) {
                 return Result.fail(404, "用户不存在");
             }
-            return Result.ok(new PublicUserDto(user.getId(), user.getUsername()));
+            return Result.ok(userPresenceService.toPublicUser(user));
         } catch (Exception exception) {
             return Result.fail(500, "获取用户信息失败");
         }

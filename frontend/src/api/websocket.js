@@ -17,13 +17,15 @@ class WebSocketService {
     this.reconnectTimer = null
     this.reconnectAttempts = 0
     this.maxReconnectAttempts = 5
+    this.shouldReconnect = false
   }
 
   connect(teamId, userId) {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+    if (this.ws && [WebSocket.OPEN, WebSocket.CONNECTING].includes(this.ws.readyState)) {
       if (this.teamId === teamId && this.userId === userId) return
-      this.disconnect()
     }
+    this.disconnect()
+    this.shouldReconnect = true
 
     this.teamId = teamId
     this.userId = userId
@@ -31,21 +33,24 @@ class WebSocketService {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     const wsUrl = `${protocol}//${window.location.host}/websocket/team/${teamId}/${userId}?token=${encodeURIComponent(token || '')}`
 
-    this.ws = new WebSocket(wsUrl)
+    const socket = new WebSocket(wsUrl)
+    this.ws = socket
 
-    this.ws.onopen = () => {
+    socket.onopen = () => {
+      if (this.ws !== socket) return
       this.reconnectAttempts = 0
       this.notify('connect', { userId, teamId })
     }
 
-    this.ws.onmessage = (event) => {
+    socket.onmessage = (event) => {
+      if (this.ws !== socket) return
       try {
         const data = JSON.parse(event.data)
         const msgType = data.type || ''
 
         // 系统消息
         if (msgType === 'SYSTEM' || msgType === 'CONNECT') {
-          this.notify('system', data)
+          this.notify('system', { ...data, type: 'SYSTEM' })
           // 注意：不再在这里重复触发 connect 事件，避免重复显示连接消息
           // connect 事件只在 ws.onopen 时触发一次
         }
@@ -70,14 +75,18 @@ class WebSocketService {
       }
     }
 
-    this.ws.onerror = (error) => {
+    socket.onerror = () => {
+      if (this.ws !== socket) return
       this.notify('error', { type: 'ERROR', message: 'WebSocket连接错误' })
     }
 
-    this.ws.onclose = () => {
+    socket.onclose = (event) => {
+      if (this.ws !== socket) return
+      this.ws = null
       this.notify('close', {})
-      if (this.reconnectAttempts < this.maxReconnectAttempts) {
+      if (this.shouldReconnect && event.code !== 1008 && this.reconnectAttempts < this.maxReconnectAttempts) {
         this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null
           this.reconnectAttempts++
           this.connect(this.teamId, this.userId)
         }, 3000)
@@ -86,13 +95,19 @@ class WebSocketService {
   }
 
   send(content, type = 'MESSAGE') {
+    if (typeof content !== 'string' || !content.trim() || Array.from(content.trim()).length > 2000) return false
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       const message = { content, type };
       if (type === 'AI_TRIGGER') {
         message.teamId = this.teamId;
       }
-      this.ws.send(JSON.stringify(message))
-      return true
+      try {
+        this.ws.send(JSON.stringify(message))
+        return true
+      } catch {
+        this.notify('error', { type: 'ERROR', message: '消息发送失败，请检查连接' })
+        return false
+      }
     }
     return false
   }
@@ -125,14 +140,20 @@ class WebSocketService {
   }
 
   disconnect() {
+    this.shouldReconnect = false
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
     }
     if (this.ws) {
-      this.ws.close()
+      const socket = this.ws
       this.ws = null
+      socket.close()
     }
+  }
+
+  isConnected() {
+    return this.ws?.readyState === WebSocket.OPEN
   }
 
   on(event, callback) {

@@ -1,5 +1,6 @@
 <template>
   <div class="statistics-container">
+    <PageNavigation />
     <!-- 页面头部 -->
     <div class="page-header glass-effect">
       <div class="header-icon">
@@ -122,6 +123,7 @@ import { ref, onMounted, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import apiClient from '@/api/httpClient'
 import ChartComponent from '@/components/ChartComponent.vue'
+import PageNavigation from '@/components/PageNavigation.vue'
 import * as echarts from 'echarts'
 
 // 图表类型选择

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ithuangma.java.ai.langchain4j.Story.ChatMessage;
 import com.ithuangma.java.ai.langchain4j.Story.ChatSession;
+import com.ithuangma.java.ai.langchain4j.Service.UserPresenceService;
 import com.ithuangma.java.ai.langchain4j.assistant.TeamChatAssistant;
 import com.ithuangma.java.ai.langchain4j.util.JwtUtils;
 import com.ithuangma.java.ai.langchain4j.util.SpringContextUtil;
@@ -38,10 +39,18 @@ public class TeamChatWebSocket {
 
     private MongoTemplate mongoTemplate;
     private TeamAiTriggerPolicy teamAiTriggerPolicy;
+    private final UserPresenceService userPresenceService;
 
     public TeamChatWebSocket() {
-        this.mongoTemplate = SpringContextUtil.getBean(MongoTemplate.class);
-        this.teamAiTriggerPolicy = SpringContextUtil.getBean(TeamAiTriggerPolicy.class);
+        this(SpringContextUtil.getBean(MongoTemplate.class), SpringContextUtil.getBean(TeamAiTriggerPolicy.class),
+                SpringContextUtil.getBean(UserPresenceService.class));
+    }
+
+    TeamChatWebSocket(MongoTemplate mongoTemplate, TeamAiTriggerPolicy teamAiTriggerPolicy,
+                      UserPresenceService userPresenceService) {
+        this.mongoTemplate = mongoTemplate;
+        this.teamAiTriggerPolicy = teamAiTriggerPolicy;
+        this.userPresenceService = userPresenceService;
     }
 
     @OnOpen
@@ -59,7 +68,8 @@ public class TeamChatWebSocket {
             }
         }
 
-        if (token == null || !JwtUtils.validateToken(token)) {
+        if (token == null || !JwtUtils.validateToken(token)
+                || !userId.equals(String.valueOf(JwtUtils.parseToken(token).get("userId", Long.class)))) {
             try {
                 session.close(new CloseReason(CloseReason.CloseCodes.VIOLATED_POLICY, "未授权访问"));
             } catch (IOException ignored) {
@@ -72,6 +82,7 @@ public class TeamChatWebSocket {
         this.userId = userId;
         webSocketSet.add(this);
         connections.put(teamId + "_" + userId, this);
+        userPresenceService.connected(Long.valueOf(userId), session.getId());
 
         System.out.println("用户 " + userId + " 连接到队伍 " + teamId + "，当前连接数：" + webSocketSet.size());
 
@@ -80,9 +91,12 @@ public class TeamChatWebSocket {
 
     @OnClose
     public void onClose() {
-        webSocketSet.remove(this);
+        if (!webSocketSet.remove(this)) {
+            return;
+        }
         if (teamId != null && userId != null) {
-            connections.remove(teamId + "_" + userId);
+            connections.remove(teamId + "_" + userId, this);
+            userPresenceService.disconnected(Long.valueOf(userId), session.getId());
             System.out.println("用户 " + userId + " 断开连接，当前连接数：" + webSocketSet.size());
         } else {
             // 只记录调试信息，不打印到控制台
@@ -92,10 +106,19 @@ public class TeamChatWebSocket {
 
     @OnMessage
     public void onMessage(String message, Session session) {
+        if (this.session != session || !webSocketSet.contains(this)) {
+            return;
+        }
         System.out.println("来自用户 " + userId + " 的消息：" + message);
 
         try {
             ChatMessageDto chatMessage = objectMapper.readValue(message, ChatMessageDto.class);
+            String content = chatMessage.getContent();
+            if (content == null || content.isBlank() || content.codePointCount(0, content.length()) > 2000) {
+                sendMessage("{\"type\":\"ERROR\",\"message\":\"消息需为 1–2000 个字符\"}");
+                return;
+            }
+            userPresenceService.touchActive(Long.valueOf(userId));
 
             // 根据消息类型进行不同处理
             if ("AI_TRIGGER".equals(chatMessage.getType())) {
@@ -139,12 +162,15 @@ public class TeamChatWebSocket {
                     .type("GROUP")
                     .teamId(teamId)
                     .participants(participants)
-                    .messages(java.util.Collections.singletonList(dbMessage))
+                    .messages(new java.util.ArrayList<>(java.util.List.of(dbMessage)))
                     .lastActiveTime(new java.util.Date())
                     .build();
             mongoTemplate.save(chatSession, "chat_sessions");
         } else {
             // 添加消息到现有会话
+            if (chatSession.getMessages() == null) {
+                chatSession.setMessages(new java.util.ArrayList<>());
+            }
             chatSession.getMessages().add(dbMessage);
             chatSession.setLastActiveTime(new java.util.Date());
             // 确保参与者列表包含当前用户（向前兼容已有数据的初始化）
@@ -216,6 +242,9 @@ public class TeamChatWebSocket {
 
     @OnError
     public void onError(Session session, Throwable error) {
+        if (session == null || !session.isOpen()) {
+            onClose();
+        }
         System.out.println("用户 " + userId + " 发生错误：" + error.getMessage());
         error.printStackTrace();
     }

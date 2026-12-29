@@ -11,5 +11,5 @@ create table shopping_order
     status       varchar(20) default 'PENDING' not null comment '订单状态',
     create_time  datetime                      not null comment '创建时间'
 )
-    comment '购物订单表';
+    ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='购物订单表';
 

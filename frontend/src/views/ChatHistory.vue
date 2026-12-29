@@ -1,6 +1,7 @@
 ﻿<!-- src/views/ChatHistory.vue -->
 <template>
   <div class="chat-history-page">
+    <PageNavigation />
     <!-- 页面标题 -->
     <div class="page-header glass-effect">
       <div class="header-icon">
@@ -83,6 +84,7 @@
               <div class="user-option">
                 <div class="user-info">
                   <span class="option-label">{{ user.username || `用户${user.id}` }}</span>
+                  <OnlineStatus :user="presenceUsers[user.id]" />
                 </div>
               </div>
             </el-option>
@@ -189,6 +191,9 @@
 import { ref, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import ChatHistoryItem from '@/components/ChatHistoryItem.vue'
+import PageNavigation from '@/components/PageNavigation.vue'
+import OnlineStatus from '@/components/OnlineStatus.vue'
+import { useUserPresence } from '@/composables/useUserPresence'
 import {
   getTeamChatHistory,
   getUserAiChatHistory,
@@ -224,6 +229,7 @@ const retentionDays = ref(30)
 
 // 用户和AI列表
 const userList = ref([])
+const { presenceUsers } = useUserPresence(() => userList.value.map(user => user.id))
 const aiList = ref(agents.map(agent => ({
   id: agent.id,
   name: agent.name,

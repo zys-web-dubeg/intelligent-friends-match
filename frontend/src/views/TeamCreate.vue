@@ -1,11 +1,8 @@
 <template>
   <div class="team-create-page">
+    <PageNavigation back-to="/teams" back-label="返回队伍列表" />
     <!-- 页面头部 -->
     <div class="page-header glass-effect">
-      <el-button class="back-btn" @click="$router.back()">
-        <i class="fa-solid fa-arrow-left"></i>
-        <span>返回</span>
-      </el-button>
       <div class="header-content">
         <h2>创建队伍</h2>
         <p>创建一个新的队伍，邀请志同道合的伙伴</p>
@@ -82,7 +79,7 @@
             <i class="fa-solid fa-plus"></i>
             <span>创建队伍</span>
           </el-button>
-          <el-button class="cancel-btn" @click="$router.back()">
+          <el-button class="cancel-btn" @click="router.push('/teams')">
             <i class="fa-solid fa-x"></i>
             <span>取消</span>
           </el-button>
@@ -97,6 +94,7 @@ import { ref, reactive } from 'vue'
 import { useRouter } from 'vue-router'
 import { createTeam } from '@/api/teamService'
 import { ElMessage } from 'element-plus'
+import PageNavigation from '@/components/PageNavigation.vue'
 
 const router = useRouter()
 const formRef = ref(null)
@@ -175,6 +173,7 @@ const handleSubmit = async () => {
   color: #f1f5f9;
 }
 
+.page-navigation,
 .page-header,
 .form-card {
   max-width: 860px;
@@ -190,23 +189,6 @@ const handleSubmit = async () => {
   padding: 24px;
   border-radius: 16px;
   margin-bottom: 24px;
-}
-
-.back-btn {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 16px;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 10px;
-  color: #94a3b8;
-  transition: all 0.3s ease;
-}
-
-.back-btn:hover {
-  background: rgba(255, 255, 255, 0.12);
-  color: #f1f5f9;
 }
 
 .header-content h2 {

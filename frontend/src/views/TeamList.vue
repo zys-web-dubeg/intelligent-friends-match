@@ -1,5 +1,6 @@
 <template>
   <div class="team-list-page">
+    <PageNavigation />
     <!-- 页面头部 -->
     <div class="page-header glass-effect">
       <div class="header-icon">
@@ -107,6 +108,7 @@ import { ref, computed, onMounted } from 'vue'
 import { getUserTeams, joinTeam, getMatchTeams } from '@/api/teamService'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
+import PageNavigation from '@/components/PageNavigation.vue'
 
 const activeTab = ref('my')
 const myTeams = ref([])

@@ -102,7 +102,7 @@
                     <i :class="msg.isUser ? 'fa-solid fa-user' : 'fa-solid fa-robot'"></i>
                   </div>
                   <div class="ai-message-content">
-                    <div class="ai-message-bubble" v-html="msg.content"></div>
+                    <div class="ai-message-bubble">{{ msg.content }}</div>
                     <div v-if="msg.isTyping" class="ai-typing-dots">
                       <span class="dot"></span>
                       <span class="dot"></span>
@@ -114,11 +114,16 @@
 
               <!-- 输入区域 -->
               <div class="ai-chat-input-area">
+                <EmojiPicker :disabled="aiSending" @select="insertAiEmoji" />
                 <el-input
+                  ref="aiInputRef"
                   v-model="aiInput"
+                  aria-label="输入匹配需求"
                   placeholder="输入匹配需求，例如：找一个适合一起学习 Vue 的伙伴"
                   class="ai-chat-input"
-                  @keyup.enter="sendAiMessage"
+                  @keydown.enter.exact="handleAiEnter"
+                  @blur="rememberAiSelection"
+                  @select="rememberAiSelection"
                   :disabled="aiSending"
                   type="textarea"
                   :autosize="{ minRows: 1, maxRows: 3 }"
@@ -127,11 +132,13 @@
                 <el-button
                   class="ai-chat-send-btn"
                   @click="sendAiMessage"
-                  :disabled="aiSending || !aiInput.trim()"
+                  :disabled="aiSending || !aiInput.trim() || isMessageTooLong(aiInput)"
+                  aria-label="发送匹配需求"
                 >
                   <i class="fa-solid fa-paper-plane"></i>
                 </el-button>
               </div>
+              <p class="composer-hint" :class="{ 'is-too-long': isMessageTooLong(aiInput) }">{{ messageLength(aiInput) }} / {{ MAX_MESSAGE_LENGTH }} 字符 · Enter 发送，Shift + Enter 换行</p>
             </div>
           </el-tab-pane>
           <!-- 推荐伙伴 -->
@@ -190,6 +197,7 @@
                     />
                     <span class="user-id">{{ item.userProfile?.username || `伙伴 ${item.userProfile?.userId}` }}</span>
                   </div>
+                  <OnlineStatus :user="presenceUsers[item.userProfile?.userId]" />
                   <div v-if="item.userProfile?.mbtiType" class="mbti-row">
                     <el-tag size="small" class="mbti-tag">{{ item.userProfile.mbtiType }}</el-tag>
                   </div>
@@ -227,6 +235,7 @@
                 </div>
                 <div class="card-actions">
                   <RouterLink class="profile-detail-link" :to="profileRoute(item.userProfile.userId)">查看资料</RouterLink>
+                  <PartnerActions :user-id="item.userProfile.userId" :username="item.userProfile.username || `伙伴 ${item.userProfile.userId}`" />
                   <el-button
                     size="small"
                     class="action-btn send-btn"
@@ -276,6 +285,7 @@
                 </div>
                 <div class="user-info">
                   <div class="user-id">{{ item.username || `伙伴 ${item.partnerUserId}` }}</div>
+                  <OnlineStatus :user="presenceUsers[item.partnerUserId]" />
                   <div v-if="item.message" class="info-line">
                     <i class="fa-solid fa-message"></i>
                     <span>{{ item.message }}</span>
@@ -283,6 +293,7 @@
                 </div>
                 <div class="card-actions">
                   <RouterLink class="profile-detail-link" :to="profileRoute(item.partnerUserId, item.matchType)">查看资料</RouterLink>
+                  <PartnerActions :user-id="item.partnerUserId" :username="item.username || `伙伴 ${item.partnerUserId}`" />
                   <el-button size="small" class="action-btn unmatch-btn" @click="handleUnmatch(item.relationId)">
                     <i class="fa-solid fa-link-slash"></i>
                     <span>解除</span>
@@ -313,6 +324,7 @@
                 </div>
                 <div class="user-info">
                   <div class="user-id">来自 {{ item.username || `伙伴 ${item.fromUserId}` }}</div>
+                  <OnlineStatus :user="presenceUsers[item.fromUserId]" />
                   <div v-if="item.matchType" class="info-line">
                     <i class="fa-solid fa-tag"></i>
                     <span>{{ matchTypeLabel(item.matchType) }}</span>
@@ -357,6 +369,7 @@
                 </div>
                 <div class="user-info">
                   <div class="user-id">发给 {{ item.username || `伙伴 ${item.toUserId}` }}</div>
+                  <OnlineStatus :user="presenceUsers[item.toUserId]" />
                   <div v-if="item.matchType" class="info-line">
                     <i class="fa-solid fa-tag"></i>
                     <span>{{ matchTypeLabel(item.matchType) }}</span>
@@ -386,6 +399,11 @@ import { ref, computed, onMounted, nextTick, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { v4 as uuidv4 } from 'uuid'
 import AppLayout from '@/layouts/AppLayout.vue'
+import EmojiPicker from '@/components/EmojiPicker.vue'
+import OnlineStatus from '@/components/OnlineStatus.vue'
+import PartnerActions from '@/components/PartnerActions.vue'
+import { useUserPresence } from '@/composables/useUserPresence'
+import { useEmojiInput, MAX_MESSAGE_LENGTH, messageLength, isMessageTooLong } from '@/composables/useEmojiInput'
 import {
   getRecommendations,
   sendMatchRequest,
@@ -447,6 +465,12 @@ const pendingCount = ref(0)
 // 发出的请求
 const sentList = ref([])
 const sentLoading = ref(false)
+const { presenceUsers } = useUserPresence(() => ({
+  recommend: recommendList.value.map(item => item.userProfile?.userId),
+  'my-partners': partnerList.value.map(item => item.partnerUserId),
+  received: receivedList.value.map(item => item.fromUserId),
+  sent: sentList.value.map(item => item.toUserId),
+})[activeTab.value] || [])
 
 // 批量选择
 const selectedIds = ref([])
@@ -455,6 +479,8 @@ const batchSending = ref(false)
 
 // AI智能匹配对话
 const aiInput = ref('')
+const aiInputRef = ref(null)
+const { rememberSelection: rememberAiSelection, insertEmoji: insertAiEmoji } = useEmojiInput(aiInput, aiInputRef)
 const aiMessages = ref([])
 const aiSending = ref(false)
 const aiMemoryId = ref(null)
@@ -890,9 +916,19 @@ watch(aiMessages, () => {
 // 发送消息（从输入框触发）
 const sendAiMessage = () => {
   if (!aiInput.value.trim() || aiSending.value) return
+  if (isMessageTooLong(aiInput.value)) {
+    ElMessage.warning(`消息最多 ${MAX_MESSAGE_LENGTH} 个字符`)
+    return
+  }
   const message = aiInput.value.trim()
   aiInput.value = ''
   sendAiRequest(message)
+}
+
+const handleAiEnter = (event) => {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  sendAiMessage()
 }
 
 // 快捷发送
@@ -1010,6 +1046,11 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.composer-hint { margin: 0; padding: 0 24px 12px; color: #94a3b8; font-size: 12px; }
+.composer-hint.is-too-long { color: #fda4af; }
+.card-actions { flex-wrap: wrap; }
+.ai-message-content { min-width: 0; }
+.ai-message-bubble { overflow-wrap: anywhere; }
 .profile-detail-link { color: #7dd3fc; font-size: 13px; text-decoration: none; margin-right: auto; padding: 7px 0; }
 .profile-detail-link:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 3px; }
 .partner-page {

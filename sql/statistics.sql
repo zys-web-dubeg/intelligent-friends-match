@@ -9,7 +9,7 @@ create table statistics
     create_time     datetime default CURRENT_TIMESTAMP not null comment '创建时间',
     update_time     datetime default CURRENT_TIMESTAMP not null on update CURRENT_TIMESTAMP comment '更新时间'
 )
-    comment '统计数据表' collate = utf8mb4_unicode_ci;
+    ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='统计数据表';
 
 create index idx_api_type
     on statistics (api_type);
