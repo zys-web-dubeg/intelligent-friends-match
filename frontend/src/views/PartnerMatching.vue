@@ -226,6 +226,7 @@
                   </div>
                 </div>
                 <div class="card-actions">
+                  <RouterLink class="profile-detail-link" :to="profileRoute(item.userProfile.userId)">查看资料</RouterLink>
                   <el-button
                     size="small"
                     class="action-btn send-btn"
@@ -281,6 +282,7 @@
                   </div>
                 </div>
                 <div class="card-actions">
+                  <RouterLink class="profile-detail-link" :to="profileRoute(item.partnerUserId, item.matchType)">查看资料</RouterLink>
                   <el-button size="small" class="action-btn unmatch-btn" @click="handleUnmatch(item.relationId)">
                     <i class="fa-solid fa-link-slash"></i>
                     <span>解除</span>
@@ -398,12 +400,27 @@ import {
 } from '@/api/partnerService'
 import { getUserProfilesBatch } from '@/api/userProfileService'
 import { getUsersBatch } from '@/api/userService'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 const route = useRoute()
+const router = useRouter()
+const supportedTabs = ['recommend', 'ai-match', 'my-partners', 'received', 'sent']
 
-const activeTab = ref('recommend')
-const currentMatchType = ref('friend')
+const activeTab = ref(supportedTabs.includes(route.query.tab) ? route.query.tab : 'recommend')
+const currentMatchType = ref(['friend', 'study', 'hobby', 'sports', 'game', 'date'].includes(route.query.matchType) ? route.query.matchType : 'friend')
+const profileRoute = (userId, matchType = currentMatchType.value) => ({
+  name: 'UserProfileDetail',
+  params: { userId },
+  query: { tab: activeTab.value, matchType },
+})
+
+watch([activeTab, currentMatchType], ([tab, matchType]) => {
+  router.replace({ path: route.path, query: { ...route.query, tab, matchType } })
+})
+
+watch(() => route.query.tab, (tab) => {
+  if (supportedTabs.includes(tab) && activeTab.value !== tab) activeTab.value = tab
+})
 
 const matchTypes = [
   { value: 'friend', label: '交友', icon: 'fa-solid fa-face-smile' },
@@ -988,17 +1005,13 @@ const initAiChat = () => {
 }
 
 onMounted(() => {
-  // 如果路由中有 tab=ai-match 参数，自动切换到 AI 智能匹配标签
-  if (route.query.tab === 'ai-match') {
-    initAiChat()
-    activeTab.value = 'ai-match'
-  } else {
-    loadRecommendations()
-  }
+  onTabChange(activeTab.value)
 })
 </script>
 
 <style scoped>
+.profile-detail-link { color: #7dd3fc; font-size: 13px; text-decoration: none; margin-right: auto; padding: 7px 0; }
+.profile-detail-link:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 3px; }
 .partner-page {
   padding: 24px;
   min-height: 100vh;

@@ -63,6 +63,12 @@ const routes = [
     meta: { requiresAuth: true },
   },
   {
+    path: '/users/:userId',
+    name: 'UserProfileDetail',
+    component: () => import('@/views/UserProfileDetail.vue'),
+    meta: { requiresAuth: true },
+  },
+  {
     path: '/chat-history',
     name: 'ChatHistory',
     component: () => import('@/views/ChatHistory.vue'),

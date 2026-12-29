@@ -14,9 +14,12 @@
         </el-button>
       </div>
 
+      <ProfileCompleteness class="completeness-card" :profile="userProfile" :user="currentUser"
+        :loading="loading" :error="loadError" @edit="showEditModal = true" @retry="loadUserProfile" />
+
       <el-row :gutter="24">
         <!-- 画像概览卡片 -->
-        <el-col :span="8">
+        <el-col :xs="24" :md="8">
           <div class="profile-summary-card glass-effect">
             <div class="card-header">
               <div class="header-icon">
@@ -91,8 +94,8 @@
               <div class="empty-icon">
                 <i class="fa-solid fa-user-circle"></i>
               </div>
-              <p>请先完善用户画像</p>
-              <el-button type="primary" size="small" @click="showEditModal = true">
+              <p>{{ loading ? '正在加载画像…' : loadError ? '画像暂时无法加载，请重试' : '请先完善用户画像' }}</p>
+              <el-button v-if="!loading && !loadError" type="primary" size="small" @click="showEditModal = true">
                 立即完善
               </el-button>
             </div>
@@ -100,7 +103,7 @@
         </el-col>
 
         <!-- 用户匹配器 -->
-        <el-col :span="16">
+        <el-col :xs="24" :md="16">
           <div class="matcher-card glass-effect">
             <UserProfileMatcher />
           </div>
@@ -119,16 +122,22 @@
 
 <script setup>
 import { ref, onMounted } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import { getUserProfile } from '@/api/userProfileService'
 import { getUser } from '@/api/authService'
 import AppLayout from '@/layouts/AppLayout.vue'
 import UserProfileEditor from '@/components/UserProfileEditor.vue'
 import UserProfileMatcher from '@/components/UserProfileMatcher.vue'
-import { getUsersBatch } from '@/api/userService'
+import ProfileCompleteness from '@/components/ProfileCompleteness.vue'
+import { parseProfileTags as parseTags } from '@/utils/profile'
 
 // 用户画像数据
 const userProfile = ref(null)
+const loading = ref(true)
+const loadError = ref('')
+const route = useRoute()
+const router = useRouter()
 
 // 编辑弹窗显示状态
 const showEditModal = ref(false)
@@ -136,30 +145,16 @@ const showEditModal = ref(false)
 // 当前用户
 const currentUser = getUser()
 
-// 解析标签字符串为数组
-const parseTags = (tagsString) => {
-  if (!tagsString) return []
-  try {
-    // 尝试解析为JSON数组
-    const parsed = JSON.parse(tagsString)
-    if (Array.isArray(parsed)) {
-      return parsed
-    }
-    // 如果不是数组，按逗号分割
-    return tagsString.split(',').map(tag => tag.trim()).filter(tag => tag)
-  } catch {
-    // 如果不是JSON格式，则按逗号分割
-    return tagsString.split(',').map(tag => tag.trim()).filter(tag => tag)
-  }
-}
-
 // 加载用户画像
 const loadUserProfile = async () => {
   if (!currentUser?.id) {
     ElMessage.error('请先登录')
+    loading.value = false
     return
   }
 
+  loading.value = true
+  loadError.value = ''
   try {
     const response = await getUserProfile(currentUser.id)
     if (response.code === 200 && response.data) {
@@ -168,65 +163,35 @@ const loadUserProfile = async () => {
       userProfile.value = null
     }
   } catch (error) {
-    console.error('加载伙伴画像失败:', error)
-    ElMessage.error('加载伙伴画像失败')
+    userProfile.value = null
+    if (Number(error.code || error.response?.status) !== 404) {
+      loadError.value = '画像加载失败，请重试后查看完成度。'
+    }
+  } finally {
+    loading.value = false
   }
 }
 
 // 处理画像保存成功
 const handleProfileSaved = (savedProfile) => {
   userProfile.value = savedProfile
-}
-
-// 检查用户画像是否存在
-const checkAndPromptProfile = async () => {
-  if (!currentUser?.id) {
-    ElMessage.error('请先登录')
-    return false
-  }
-
-  try {
-    const response = await getUserProfile(currentUser.id)
-    if (response.code === 200 && response.data) {
-      userProfile.value = response.data
-      return true
-    } else {
-      // 用户画像不存在，提示用户先编辑画像
-      ElMessageBox.confirm(
-        '您还没有完善伙伴画像，是否现在去编辑？',
-        '提示',
-        {
-          confirmButtonText: '去编辑',
-          cancelButtonText: '稍后再说',
-          type: 'warning',
-          distinguishCancelAndClose: true
-        }
-      ).then(() => {
-        showEditModal.value = true
-      }).catch((action) => {
-        if (action === 'cancel') {
-          ElMessage.info('您可以在任何时候点击右上角“编辑画像”按钮进行编辑')
-        }
-      })
-      userProfile.value = null
-      return false
-    }
-  } catch (error) {
-    console.error('检查伙伴画像失败:', error)
-    ElMessage.error('检查伙伴画像失败')
-    return false
-  }
+  loadError.value = ''
 }
 
 // 初始化加载
 onMounted(async () => {
   await loadUserProfile()
-  // 检查用户画像是否存在，如果不存在给出提示
-  await checkAndPromptProfile()
+  if (route.query.edit === 'true') {
+    showEditModal.value = true
+    const query = { ...route.query }
+    delete query.edit
+    router.replace({ path: route.path, query })
+  }
 })
 </script>
 
 <style scoped>
+.completeness-card { margin-bottom: 24px; }
 .user-profile-dashboard {
   padding: 24px;
   max-width: 1400px;

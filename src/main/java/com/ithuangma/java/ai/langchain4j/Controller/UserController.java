@@ -7,6 +7,7 @@ import com.ithuangma.java.ai.langchain4j.Bean.Result;
 import com.ithuangma.java.ai.langchain4j.Service.StatisticsService;
 import com.ithuangma.java.ai.langchain4j.Service.UserService;
 import com.ithuangma.java.ai.langchain4j.entity.User;
+import com.ithuangma.java.ai.langchain4j.dto.PublicUserDto;
 import com.ithuangma.java.ai.langchain4j.util.JwtUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -115,6 +116,23 @@ public class UserController {
             return Result.ok(users);
         } catch (Exception e) {
             return Result.fail(500, "获取用户列表失败: " + e.getMessage());
+        }
+    }
+
+    @GetMapping("/{userId}")
+    @Operation(summary = "获取用户公开资料")
+    public Result<PublicUserDto> getUserById(@PathVariable Long userId) {
+        if (userId <= 0) {
+            return Result.fail(400, "用户ID不合法");
+        }
+        try {
+            User user = userService.getById(userId);
+            if (user == null) {
+                return Result.fail(404, "用户不存在");
+            }
+            return Result.ok(new PublicUserDto(user.getId(), user.getUsername()));
+        } catch (Exception exception) {
+            return Result.fail(500, "获取用户信息失败");
         }
     }
 

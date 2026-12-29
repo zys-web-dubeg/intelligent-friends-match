@@ -11,7 +11,7 @@ import org.springframework.test.context.ContextConfiguration;
 
 @SpringBootTest
 @ContextConfiguration(classes = {
-        com.ithuangma.java.ai.langchain4j.Config.DashScopeConfig.class,
+        dev.langchain4j.community.dashscope.spring.AutoConfig.class,
         com.ithuangma.java.ai.langchain4j.Config.EmbeddingStoreConfig.class
 })
 public class TeamVectorTest {

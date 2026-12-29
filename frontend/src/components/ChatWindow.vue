@@ -69,14 +69,15 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch, nextTick, onMounted } from 'vue'
+import { ref, reactive, computed, watch, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import apiClient from '@/api/httpClient'
 import { v4 as uuidv4 } from 'uuid'
 import { ElMessage } from 'element-plus'
-import { logout } from '@/api/authService'
+import { getUser, logout } from '@/api/authService'
 import AppLayout from '@/layouts/AppLayout.vue'
 import { agents, defaultAgentId } from '@/config/agents'
+import { recordRecentAgent } from '@/utils/recentAgents'
 
 const router = useRouter()
 const route = useRoute()
@@ -84,7 +85,7 @@ const messaggListRef = ref(null)
 const isSending = ref(false)
 const inputMessage = ref('')
 
-const currentAgentId = ref(defaultAgentId)
+const currentAgentId = ref(agents.some(agent => agent.id === route.query.agent) ? route.query.agent : defaultAgentId)
 
 // reactive objects - Vue can track property additions/deletions
 const agentMessages = reactive({})
@@ -130,6 +131,7 @@ watch(messages, () => {
 
 // When switching agent
 watch(currentAgentId, (newId) => {
+  recordRecentAgent(getUser()?.id, newId)
   if (agentMessages[newId].length === 0) {
     hello()
   }
@@ -273,9 +275,11 @@ const sendRequest = (message) => {
 }
 
 const onSwitchAgent = (agentId) => {
+  if (!agents.some(agent => agent.id === agentId)) return
   if (agentId !== currentAgentId.value) {
     currentAgentId.value = agentId
   }
+  router.replace({ path: '/chat', query: { agent: agentId } })
 }
 
 const newChat = () => {
@@ -287,13 +291,11 @@ const newChat = () => {
   hello()
 }
 
-onMounted(() => {
-  const agentFromQuery = route.query.agent
-  if (agentFromQuery && agents.find(a => a.id === agentFromQuery)) {
-    currentAgentId.value = agentFromQuery
-  }
+watch(() => route.query.agent, (agentId) => {
+  if (agents.some(agent => agent.id === agentId)) currentAgentId.value = agentId
 })
 
+recordRecentAgent(getUser()?.id, currentAgentId.value)
 // Say hello on initial load
 hello()
 </script>

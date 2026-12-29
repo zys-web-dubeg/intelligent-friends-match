@@ -9,12 +9,12 @@
       </div>
       <div class="sidebar-menu">
         <div class="menu-group">
-          <el-button class="menu-button home-button" @click="goToHome">
+          <el-button class="menu-button home-button" :class="{ active: route.name === 'Home' }" aria-label="主页" title="主页" @click="goToHome">
             <i class="fa-solid fa-home"></i>
             <span>主页</span>
           </el-button>
           <el-dropdown class="agent-dropdown" @command="onAgentCommand" placement="right-start">
-            <el-button class="menu-button agent-switch-btn">
+            <el-button class="menu-button agent-switch-btn" :class="{ active: route.name === 'Chat' }" aria-label="智能助手" title="智能助手">
               <i class="fa-solid fa-robot"></i>
               <span>智能助手</span>
               <i class="fa-solid fa-chevron-down dropdown-icon"></i>
@@ -38,23 +38,23 @@
               </el-dropdown-menu>
             </template>
           </el-dropdown>
-          <el-button class="menu-button stats-button" @click="goToStats">
+          <el-button class="menu-button stats-button" :class="{ active: route.name === 'Statistics' }" aria-label="数据统计" title="数据统计" @click="goToStats">
             <i class="fa-solid fa-chart-bar"></i>
             <span>数据统计</span>
           </el-button>
-          <el-button class="menu-button team-button" @click="goToTeams">
+          <el-button class="menu-button team-button" :class="{ active: route.path.startsWith('/teams') }" aria-label="队伍管理" title="队伍管理" @click="goToTeams">
             <i class="fa-solid fa-users"></i>
             <span>队伍管理</span>
           </el-button>
-          <el-button class="menu-button profile-button" @click="goToUserProfile">
+          <el-button class="menu-button profile-button" :class="{ active: route.name === 'UserProfile' }" aria-label="伙伴画像" title="伙伴画像" @click="goToUserProfile">
             <i class="fa-solid fa-user-circle"></i>
             <span>伙伴画像</span>
           </el-button>
-          <el-button class="menu-button partner-button" @click="goToPartners">
+          <el-button class="menu-button partner-button" :class="{ active: ['PartnerMatching', 'UserProfileDetail'].includes(route.name) }" aria-label="伙伴匹配" title="伙伴匹配" @click="goToPartners">
             <i class="fa-solid fa-handshake"></i>
             <span>伙伴匹配</span>
           </el-button>
-          <el-button class="menu-button history-button" @click="goToChatHistory">
+          <el-button class="menu-button history-button" :class="{ active: route.name === 'ChatHistory' }" aria-label="聊天历史" title="聊天历史" @click="goToChatHistory">
             <i class="fa-solid fa-history"></i>
             <span>聊天历史</span>
           </el-button>
@@ -63,7 +63,7 @@
         <div class="menu-spacer"></div>
 
         <div class="menu-footer">
-          <el-button class="menu-button logout-button" @click="handleLogout">
+          <el-button class="menu-button logout-button" aria-label="退出登录" title="退出登录" @click="handleLogout">
             <i class="fa-solid fa-sign-out-alt"></i>
             <span>退出登录</span>
           </el-button>
@@ -77,7 +77,7 @@
 </template>
 
 <script setup>
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { logout } from '@/api/authService'
 import { agents as defaultAgents, defaultAgentId } from '@/config/agents'
@@ -90,9 +90,14 @@ const props = defineProps({
 const emit = defineEmits(['switch-agent', 'new-chat'])
 
 const router = useRouter()
+const route = useRoute()
 
 const onAgentCommand = (agentId) => {
-  emit('switch-agent', agentId)
+  if (route.name === 'Chat') {
+    emit('switch-agent', agentId)
+  } else {
+    router.push({ path: '/chat', query: { agent: agentId } })
+  }
 }
 
 const goToStats = () => {
@@ -134,6 +139,7 @@ const handleLogout = () => {
 }
 
 .sidebar {
+  flex-shrink: 0;
   width: 260px;
   box-sizing: border-box;
   background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
@@ -361,6 +367,8 @@ const handleLogout = () => {
 
 .main-content {
   flex: 1;
+  min-width: 0;
+  min-height: 0;
   padding: 24px;
   overflow-y: auto;
   background: transparent;
@@ -391,12 +399,12 @@ const handleLogout = () => {
     flex-direction: row;
     justify-content: space-between;
     align-items: center;
-    padding: 12px 20px;
+    padding: 8px;
   }
 
   .sidebar-header {
     border-bottom: none;
-    padding: 0 10px;
+    padding: 0 8px 0 0;
   }
 
   .sidebar-title {
@@ -406,7 +414,23 @@ const handleLogout = () => {
   .sidebar-menu {
     flex-direction: row;
     padding: 0;
-    gap: 8px;
+    gap: 4px;
+    overflow-x: auto;
+    min-width: 0;
+    align-items: center;
+  }
+
+  .menu-group {
+    flex-direction: row;
+    gap: 4px;
+  }
+
+  .menu-spacer, .dropdown-icon {
+    display: none;
+  }
+
+  .menu-footer {
+    margin: 0;
   }
 
   .menu-button span {
@@ -417,6 +441,8 @@ const handleLogout = () => {
     width: 44px;
     height: 44px;
     justify-content: center;
+    padding: 0 !important;
+    flex-shrink: 0;
   }
 
   .menu-divider {
@@ -425,6 +451,8 @@ const handleLogout = () => {
 
   .agent-dropdown {
     position: relative;
+    width: 44px;
+    flex-shrink: 0;
   }
 
   .main-content {

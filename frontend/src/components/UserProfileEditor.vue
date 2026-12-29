@@ -7,13 +7,16 @@
         :title="'编辑伙伴画像'"
         :model-value="visible"
         @update:model-value="handleUpdateVisible"
-        :width="'600px'"
+        width="min(600px, 94vw)"
         :close-on-click-modal="false"
         class="profile-modal"
     >
+      <ProfileCompleteness :profile="profileForm" :user="currentUser" :editable="false" preview
+        :loading="loading" :error="loadError" @retry="loadProfile" class="editor-completeness" />
       <el-form
           :model="profileForm"
           :rules="rules"
+          :disabled="loading || !!loadError"
           ref="formRef"
           label-width="120px"
       >
@@ -122,7 +125,7 @@
 
       <template #footer>
         <el-button @click="handleCancel">取消</el-button>
-        <el-button type="primary" @click="submitProfile" :loading="saving">
+        <el-button type="primary" @click="submitProfile" :loading="saving" :disabled="loading || !!loadError">
           <span v-if="!saving">保存画像</span>
           <span v-else>保存中...</span>
         </el-button>
@@ -131,9 +134,12 @@
 
     <!-- 内嵌模式（用于兼容旧代码） -->
     <div v-else class="editor-content">
+      <ProfileCompleteness :profile="profileForm" :user="currentUser" :editable="false" preview
+        :loading="loading" :error="loadError" @retry="loadProfile" class="editor-completeness" />
       <el-form
           :model="profileForm"
           :rules="rules"
+          :disabled="loading || !!loadError"
           ref="formRef"
           label-width="120px"
           style="max-width: 600px;"
@@ -251,9 +257,10 @@
 
 <script setup>
 import { ref, reactive, watch, onMounted } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { getUserProfile, saveUserProfile, uploadAvatar, updateUserAvatar } from '@/api/userProfileService'
+import { ElMessage } from 'element-plus'
+import { getUserProfile, saveUserProfile, uploadAvatar } from '@/api/userProfileService'
 import { getUser } from '@/api/authService'
+import ProfileCompleteness from '@/components/ProfileCompleteness.vue'
 
 // 弹窗模式属性
 const props = defineProps({
@@ -298,6 +305,8 @@ const rules = {
 
 // 加载状态
 const saving = ref(false)
+const loading = ref(false)
+const loadError = ref('')
 
 // 获取当前用户信息
 const currentUser = getUser()
@@ -309,6 +318,12 @@ const loadProfile = async () => {
     return
   }
 
+  loading.value = true
+  loadError.value = ''
+  Object.assign(profileForm, {
+    id: null, userId: currentUser.id, avatar: '', mbtiType: '', tags: '', interests: '',
+    preferences: '', personalityTraits: '', communicationStyle: '',
+  })
   try {
     const response = await getUserProfile(currentUser.id)
     if (response.code === 200 && response.data) {
@@ -326,14 +341,17 @@ const loadProfile = async () => {
       })
     }
   } catch (error) {
-    console.error('加载伙伴画像失败:', error)
-    ElMessage.error('加载伙伴画像失败')
+    if (Number(error.code || error.response?.status) !== 404) {
+      loadError.value = '画像加载失败，请重新加载后编辑。'
+    }
+  } finally {
+    loading.value = false
   }
 }
 
 // 保存伙伴画像
 const submitProfile = async () => {
-  if (!formRef.value) return
+  if (!formRef.value || loading.value || loadError.value || saving.value) return
 
   // 验证表单
   const valid = await formRef.value.validate().catch(() => false)
@@ -356,18 +374,13 @@ const submitProfile = async () => {
     if (response.code === 200) {
       ElMessage.success('伙伴画像保存成功')
       // 更新本地用户信息
-      profileForm.id = response.data.id
-      
-      // 如果头像已更改，则更新头像
-      if (profileForm.avatar) {
-        await updateAvatarInDatabase(currentUser.id, profileForm.avatar)
-      }
+      Object.assign(profileForm, response.data)
       
       // 如果是弹窗模式，关闭弹窗并触发事件
-      if (props.isModal && emit) {
+      if (props.isModal) {
         emit('update:visible', false)
-        emit('saved', { ...profileForm })
       }
+      emit('saved', { ...profileForm })
     } else {
       ElMessage.error(response.message || '保存失败')
     }
@@ -433,24 +446,6 @@ const customUploadAvatar = async (options) => {
   }
 }
 
-// 更新用户头像到数据库
-const updateAvatarInDatabase = async (userId, avatarUrl) => {
-  try {
-    const response = await updateUserAvatar(userId, avatarUrl)
-    if (response.code === 200) {
-      ElMessage.success('头像更新成功')
-      return true
-    } else {
-      ElMessage.error(response.message || '头像更新失败')
-      return false
-    }
-  } catch (error) {
-    console.error('更新头像失败:', error)
-    ElMessage.error('头像更新失败')
-    return false
-  }
-}
-
 // 取消操作
 const handleCancel = () => {
   if (emit) {
@@ -463,7 +458,7 @@ watch(() => props.visible, (newVal) => {
   if (newVal) {
     loadProfile()
   }
-})
+}, { immediate: true })
 
 // 初始化加载
 onMounted(() => {
@@ -474,6 +469,7 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.editor-completeness { margin-bottom: 24px; }
 .user-profile-editor {
   width: 100%;
 }

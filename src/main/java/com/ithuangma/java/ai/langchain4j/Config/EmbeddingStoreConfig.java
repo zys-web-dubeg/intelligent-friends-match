@@ -1,5 +1,6 @@
 package com.ithuangma.java.ai.langchain4j.Config;
 
+import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import dev.langchain4j.store.embedding.EmbeddingStore;
@@ -7,6 +8,7 @@ import dev.langchain4j.store.embedding.inmemory.InMemoryEmbeddingStore;
 import dev.langchain4j.store.embedding.pinecone.PineconeEmbeddingStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -18,35 +20,40 @@ public class EmbeddingStoreConfig {
     private static final int BASE_DELAY_MS = 2000;
 
     @Bean
-    public EmbeddingModel embeddingModel() {
-        return dev.langchain4j.community.model.dashscope.QwenEmbeddingModel.builder()
-                .apiKey(System.getenv("DASH_SCOPE_API_KEY"))
-                .modelName("text-embedding-v3")
-                .build();
-    }
-
-    @Bean
     public EmbeddingStore<TextSegment> embeddingStore(
-            EmbeddingModel embeddingModel) {
+            EmbeddingModel embeddingModel,
+            @Value("${pinecone.enabled:true}") boolean pineconeEnabled,
+            @Value("${pinecone.api.key:}") String pineconeApiKey) {
 
-        String pineconeApiKey = System.getenv("PINECONE_API_KEY");
-        if (pineconeApiKey == null || pineconeApiKey.isEmpty()) {
+        if (!pineconeEnabled) {
+            log.info("Pinecone is disabled, using InMemoryEmbeddingStore");
+            return new InMemoryEmbeddingStore<>();
+        }
+        if (pineconeApiKey == null || pineconeApiKey.isBlank()) {
             log.warn("Pinecone API key not configured, falling back to InMemoryEmbeddingStore");
             return new InMemoryEmbeddingStore<>();
         }
 
-        for (int i = 1; i <= MAX_RETRIES; i++) {
+        Embedding testEmbedding;
+        try {
+            log.info("Testing configured embedding model before connecting to Pinecone...");
+            testEmbedding = embeddingModel.embed("test").content();
+        } catch (Exception exception) {
+            log.warn("Embedding model test failed; Pinecone connection was not tested: {}", exception.getMessage());
+            log.warn("Falling back to InMemoryEmbeddingStore; embedding-dependent operations still require a working embedding model");
+            return new InMemoryEmbeddingStore<>();
+        }
+
+        for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
             try {
-                log.info("Connecting to Pinecone (attempt {}/{})", i, MAX_RETRIES);
+                log.info("Connecting to Pinecone (attempt {}/{})", attempt, MAX_RETRIES);
                 PineconeEmbeddingStore store = PineconeEmbeddingStore.builder()
                         .apiKey(pineconeApiKey)
                         .index("friendmatch-index")
                         .nameSpace("friendmatch-namespace")
                         .build();
                 
-                // 测试连接是否可用
                 log.info("Testing Pinecone connection...");
-                dev.langchain4j.data.embedding.Embedding testEmbedding = embeddingModel.embed("test").content();
                 var testRequest = dev.langchain4j.store.embedding.EmbeddingSearchRequest.builder()
                         .queryEmbedding(testEmbedding)
                         .maxResults(1)
@@ -56,9 +63,9 @@ public class EmbeddingStoreConfig {
                 log.info("✓ Successfully connected to Pinecone");
                 return store;
             } catch (Exception e) {
-                log.warn("Attempt {} failed: {}", i, e.getMessage());
-                if (i < MAX_RETRIES) {
-                    long delay = (long) BASE_DELAY_MS * i;
+                log.warn("Pinecone connection attempt {} failed: {}", attempt, e.getMessage());
+                if (attempt < MAX_RETRIES) {
+                    long delay = (long) BASE_DELAY_MS * attempt;
                     log.info("Retrying in {}ms...", delay);
                     try {
                         Thread.sleep(delay);
