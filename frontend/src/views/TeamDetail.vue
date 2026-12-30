@@ -23,7 +23,12 @@
             </div>
             <h3>队伍信息</h3>
           </div>
-          <div v-if="team" class="info-content">
+          <el-skeleton v-if="teamLoading" :rows="3" animated />
+          <div v-else-if="teamError" class="section-notice" role="alert">
+            <p>{{ teamError }}</p>
+            <el-button class="detail-action" size="small" @click="loadTeamInfo">重新加载队伍</el-button>
+          </div>
+          <div v-else-if="team" class="info-content">
             <div class="info-item">
               <span class="info-label">名称</span>
               <span class="info-value">{{ team.name }}</span>
@@ -50,7 +55,12 @@
             <h3>成员列表</h3>
             <span class="member-count">{{ visibleMembers.length }}</span>
           </div>
-          <div v-if="visibleMembers.length === 0" class="empty-state">
+          <el-skeleton v-if="membersLoading" :rows="5" animated />
+          <div v-else-if="membersError" class="section-notice" role="alert">
+            <p>{{ membersError }}</p>
+            <el-button class="detail-action" size="small" @click="loadMembers">重新加载成员</el-button>
+          </div>
+          <div v-else-if="visibleMembers.length === 0" class="empty-state">
             <i class="fa-solid fa-user-slash"></i>
             <p>暂无成员</p>
           </div>
@@ -64,9 +74,13 @@
               <div class="member-info">
                 <span class="member-name">{{ member.nickname || `用户${member.userId}` }}</span>
                 <OnlineStatus v-if="member.senderType !== 'AI'" :user="presenceUsers[member.userId]" />
-                <span class="member-role" :class="{ admin: member.role === 'admin', ai: member.senderType === 'AI' }">
-                  {{ member.senderType === 'AI' ? 'AI助手' : (member.role === 'admin' ? '管理员' : '成员') }}
+                <span class="member-role" :class="{ admin: isManagerRole(member.role), ai: member.senderType === 'AI' }">
+                  {{ member.senderType === 'AI' ? 'AI助手' : memberRoleLabel(member.role) }}
                 </span>
+                <template v-if="member.senderType !== 'AI'">
+                  <span class="member-last-active">最后活跃：{{ memberLastActive(member.userId) }}</span>
+                  <RouterLink class="member-profile-link" :to="{ name: 'UserProfileDetail', params: { userId: member.userId }, query: { from: 'team', teamId: String(teamId) } }">查看资料 →</RouterLink>
+                </template>
               </div>
             </li>
           </ul>
@@ -75,6 +89,33 @@
 
       <!-- 右侧：聊天区域 -->
       <el-col :xs="24" :md="16">
+        <section class="collaboration-card glass-effect" aria-labelledby="team-collaboration-title">
+          <div class="card-header">
+            <div class="header-icon"><i class="fa-solid fa-list-check" aria-hidden="true"></i></div>
+            <h3 id="team-collaboration-title">队伍协作</h3>
+            <span v-if="currentMember" class="collaboration-role">{{ memberRoleLabel(currentMember.role) }}</span>
+          </div>
+          <el-skeleton v-if="membersLoading" :rows="4" animated />
+          <div v-else-if="membersError" class="section-notice" role="alert">
+            <p>请先加载成员信息，再使用队伍协作功能。</p>
+            <el-button class="detail-action" size="small" @click="loadMembers">重试</el-button>
+          </div>
+          <el-tabs v-else-if="currentMember" v-model="collaborationTab" class="collaboration-tabs">
+            <el-tab-pane label="队伍公告" name="announcements">
+              <TeamAnnouncement :team-id="teamId" :current-user-id="user?.id" :members="members" :can-manage="canManage" />
+            </el-tab-pane>
+            <el-tab-pane label="任务清单" name="tasks" lazy>
+              <TeamTaskList :team-id="teamId" :current-user-id="user?.id" :members="members" :can-manage="canManage" />
+            </el-tab-pane>
+            <el-tab-pane label="团队活动" name="activities" lazy>
+              <TeamActivityList :team-id="teamId" :current-user-id="user?.id" :members="members" :can-manage="canManage" />
+            </el-tab-pane>
+          </el-tabs>
+          <div v-else class="section-notice">
+            <p>加入队伍后，即可查看公告、协作任务和报名活动。</p>
+            <RouterLink class="member-profile-link" to="/teams">前往队伍列表</RouterLink>
+          </div>
+        </section>
         <div class="chat-card glass-effect">
           <div class="card-header">
             <div class="header-icon chat">
@@ -183,6 +224,9 @@ import { getTeamChatHistory } from '@/api/chatHistoryService'
 import PageNavigation from '@/components/PageNavigation.vue'
 import EmojiPicker from '@/components/EmojiPicker.vue'
 import OnlineStatus from '@/components/OnlineStatus.vue'
+import TeamAnnouncement from '@/components/TeamAnnouncement.vue'
+import TeamTaskList from '@/components/TeamTaskList.vue'
+import TeamActivityList from '@/components/TeamActivityList.vue'
 import { useUserPresence } from '@/composables/useUserPresence'
 import { useEmojiInput, MAX_MESSAGE_LENGTH, messageLength, isMessageTooLong } from '@/composables/useEmojiInput'
 
@@ -192,7 +236,22 @@ const user = getUser()
 
 const team = ref(null)
 const members = ref([])
+const teamLoading = ref(false)
+const teamError = ref('')
+const membersLoading = ref(true)
+const membersError = ref('')
+const collaborationTab = ref('announcements')
+const isManagerRole = role => ['admin', 'owner', 'creator'].includes(role)
+const memberRoleLabel = role => ['owner', 'creator'].includes(role) ? '创建者' : role === 'admin' ? '管理员' : '成员'
+const currentMember = computed(() => members.value.find(member => String(member.userId) === String(user?.id)))
+const canManage = computed(() => isManagerRole(currentMember.value?.role))
 const { presenceUsers, refreshPresence } = useUserPresence(() => members.value.map(member => member.userId))
+const memberLastActive = userId => {
+  const time = presenceUsers.value[userId]?.lastActiveTime
+  if (!time) return '暂无记录'
+  const date = new Date(time)
+  return Number.isNaN(date.getTime()) ? '暂无记录' : date.toLocaleString('zh-CN', { hour12: false })
+}
 let disposed = false
 const visibleMembers = computed(() => [
   {
@@ -387,25 +446,26 @@ const loadHistory = async () => {
 // WebSocket 事件处理
 let unbindConnect, unbindMessage, unbindSystem, unbindError, unbindClose, unbindAIThinking, unbindAITrigger, unbindAIConversation
 
-onMounted(async () => {
-  showInitialAIMessage()
-
-  // 先加载队伍信息（如果路由状态中没有传入的话）
-  if (!route.state?.team) {
-    try {
-      const teamRes = await apiClient.get(`/api/v1/teams/${teamId}`)
-      team.value = teamRes.data
-    } catch (e) {
-      console.error('获取队伍信息失败:', e)
-      // 保持默认值
-      team.value = { id: teamId, name: '队伍' + teamId, accessLevel: 0 }
-      ElMessage.error(e.message || '获取队伍信息失败')
-    }
+const loadTeamInfo = async () => {
+  teamLoading.value = true
+  teamError.value = ''
+  try {
+    const response = await apiClient.get(`/api/v1/teams/${teamId}`)
+    if (disposed) return
+    team.value = response.data
+  } catch (error) {
+    if (!disposed) teamError.value = error.message || '队伍信息加载失败'
+  } finally {
+    if (!disposed) teamLoading.value = false
   }
+}
 
-  // 加载成员列表
+const loadMembers = async () => {
+  membersLoading.value = true
+  membersError.value = ''
   try {
     const res = await getTeamMembers(teamId)
+    if (disposed) return
     const teamMembers = res.data || []
     
     // 获取所有成员的用户资料以获取头像信息
@@ -450,9 +510,20 @@ onMounted(async () => {
     } else {
       members.value = teamMembers
     }
-  } catch (e) {
-    ElMessage.error(e.message || '获取成员列表失败')
+  } catch (error) {
+    if (!disposed) {
+      members.value = []
+      membersError.value = error.message || '成员列表加载失败'
+    }
+  } finally {
+    if (!disposed) membersLoading.value = false
   }
+}
+
+onMounted(async () => {
+  showInitialAIMessage()
+  await Promise.all([loadTeamInfo(), loadMembers()])
+  if (disposed) return
 
   await loadHistory()
   if (disposed) return
@@ -600,6 +671,75 @@ onUnmounted(() => {
 .team-detail-content {
   max-width: 1400px;
   margin: 0 auto;
+}
+
+.collaboration-card {
+  padding: 24px;
+  margin-bottom: 20px;
+  border: 1px solid rgba(14, 165, 233, 0.2);
+  border-radius: 16px;
+  background: rgba(15, 23, 42, 0.8);
+}
+
+.collaboration-role {
+  margin-left: auto;
+  color: #94a3b8;
+  font-size: 13px;
+}
+
+.section-notice {
+  padding: 16px;
+  color: #a8b5c9;
+  line-height: 1.7;
+}
+
+.member-last-active {
+  display: block;
+  margin-top: 6px;
+  color: #94a3b8;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.member-profile-link {
+  display: inline-block;
+  margin-top: 6px;
+  color: #7dd3fc;
+  font-size: 13px;
+  text-decoration: none;
+}
+
+.member-profile-link:hover {
+  color: #bae6fd;
+  text-decoration: underline;
+}
+
+:deep(.detail-action.el-button) {
+  --el-button-bg-color: #1e293b;
+  --el-button-border-color: #475569;
+  --el-button-text-color: #cbd5e1;
+  --el-button-hover-bg-color: #26364c;
+  --el-button-hover-border-color: #38bdf8;
+  --el-button-hover-text-color: #e0f2fe;
+}
+
+.collaboration-tabs {
+  --el-color-primary: #38bdf8;
+  --el-text-color-primary: #e2e8f0;
+  --el-border-color-light: #334155;
+}
+
+.collaboration-tabs :deep(.el-tabs__item) {
+  color: #94a3b8;
+}
+
+.collaboration-tabs :deep(.el-tabs__item.is-active) {
+  color: #38bdf8;
+}
+
+.collaboration-tabs :deep(.el-tabs__nav-wrap::after) {
+  background: #334155;
 }
 
 /* 页面头部 */

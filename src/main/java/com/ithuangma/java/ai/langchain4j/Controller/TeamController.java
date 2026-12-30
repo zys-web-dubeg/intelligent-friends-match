@@ -17,13 +17,9 @@ public class TeamController {
 
     // 创建队伍
     @PostMapping
-    public Result createTeam(@RequestBody TeamProfile teamProfile) {
-        try {
-            TeamProfile createdTeam = teamService.createTeam(teamProfile);
-            return Result.ok(createdTeam);
-        } catch (Exception e) {
-            return Result.fail(500, "创建队伍失败: " + e.getMessage());
-        }
+    public Result<TeamProfile> createTeam(@RequestBody TeamProfile teamProfile,
+                                           @RequestAttribute("userId") Long userId) {
+        return Result.ok(teamService.createTeam(teamProfile, userId));
     }
 
     // 加入队伍

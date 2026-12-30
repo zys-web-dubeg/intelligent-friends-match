@@ -1,7 +1,7 @@
 <template>
   <AppLayout>
     <div class="profile-detail">
-      <RouterLink class="back-link" :to="returnRoute">← {{ route.query.from === 'home' ? '返回工作台' : '返回伙伴列表' }}</RouterLink>
+      <RouterLink class="back-link" :to="returnRoute">← {{ returnLabel }}</RouterLink>
       <el-skeleton v-if="loading" class="detail-panel" :rows="8" animated />
       <section v-else-if="pageError" class="detail-panel error-panel" role="alert">
         <i class="fa-regular fa-user" aria-hidden="true"></i>
@@ -128,11 +128,18 @@ const futureActions = [
 const username = computed(() => user.value?.username?.trim() || '伙伴 ' + route.params.userId)
 const tags = computed(() => parseProfileTags(profile.value?.tags))
 const isSelf = computed(() => String(currentUser?.id) === String(route.params.userId))
-const returnRoute = computed(() => route.query.from === 'home' ? '/home' : {
-  path: '/partners',
-  query: { tab: ['recommend', 'my-partners', 'received', 'sent', 'ai-match'].includes(route.query.tab) ? route.query.tab : 'recommend',
-    matchType: matchTypes.some(type => type.value === route.query.matchType) ? route.query.matchType : 'friend',
-    ...(typeof route.query.group === 'string' ? { group: route.query.group } : {}) },
+const fromTeam = computed(() => route.query.from === 'team' && typeof route.query.teamId === 'string'
+  && /^[1-9]\d*$/.test(route.query.teamId))
+const returnLabel = computed(() => route.query.from === 'home' ? '返回工作台' : fromTeam.value ? '返回队伍详情' : '返回伙伴列表')
+const returnRoute = computed(() => {
+  if (route.query.from === 'home') return '/home'
+  if (fromTeam.value) return { name: 'TeamDetail', params: { id: route.query.teamId } }
+  return {
+    path: '/partners',
+    query: { tab: ['recommend', 'my-partners', 'received', 'sent', 'ai-match'].includes(route.query.tab) ? route.query.tab : 'recommend',
+      matchType: matchTypes.some(type => type.value === route.query.matchType) ? route.query.matchType : 'friend',
+      ...(typeof route.query.group === 'string' ? { group: route.query.group } : {}) },
+  }
 })
 const relationship = computed(() => {
   const targetId = String(route.params.userId)

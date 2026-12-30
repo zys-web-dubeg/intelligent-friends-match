@@ -74,16 +74,36 @@ public class TeamServiceImpl implements TeamService {
     private static final int CACHE_TTL_MINUTES = 30;
 
     @Override
-    public TeamProfile createTeam(TeamProfile teamProfile) {
-        // 保存队伍信息
-        teamProfileMapper.insert(teamProfile);
-
-        // 将队伍特征转换为向量并存储到向量数据库
-        if (teamProfile.getPersonalityConstraint() != null && !teamProfile.getPersonalityConstraint().isEmpty()) {
-            indexTeamVector(teamProfile);
+    public TeamProfile createTeam(TeamProfile teamProfile, Long userId) {
+        if (userId == null || userId <= 0) {
+            throw new BusinessException(ErrorCode.NOT_LOGIN);
         }
-
-        return teamProfile;
+        if (teamProfile == null || teamProfile.getName() == null || teamProfile.getName().isBlank()
+                || teamProfile.getName().trim().length() > 255) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "队伍名称需为1到255个字符");
+        }
+        Integer accessLevel = teamProfile.getAccessLevel() == null ? 0 : teamProfile.getAccessLevel();
+        if (accessLevel < 0 || accessLevel > 2) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "队伍访问级别无效");
+        }
+        TeamProfile createdTeam = TeamProfile.builder().name(teamProfile.getName().trim())
+                .accessLevel(accessLevel).personalityConstraint(teamProfile.getPersonalityConstraint())
+                .pineconeVectorId(teamProfile.getPineconeVectorId()).build();
+        TransactionTemplate createTransaction = new TransactionTemplate(transactionManager);
+        createTransaction.executeWithoutResult(transactionStatus -> {
+            if (teamProfileMapper.insert(createdTeam) != 1) {
+                throw new BusinessException(ErrorCode.SYSTEM_ERROR, "创建队伍失败");
+            }
+            TeamMemberRelation creator = TeamMemberRelation.builder().teamId(createdTeam.getId())
+                    .userId(userId).role("admin").build();
+            if (teamMemberRelationMapper.insert(creator) != 1) {
+                throw new BusinessException(ErrorCode.SYSTEM_ERROR, "保存队伍创建者失败");
+            }
+        });
+        if (createdTeam.getPersonalityConstraint() != null && !createdTeam.getPersonalityConstraint().isBlank()) {
+            indexTeamVector(createdTeam);
+        }
+        return createdTeam;
     }
 
     @Override

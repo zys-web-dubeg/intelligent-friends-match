@@ -19,6 +19,7 @@ export const notificationTypeLabel = (type) => ({
   PARTNER_CREATED: '新的伙伴',
   PARTNER_REMOVED: '关系变更',
   TEAM_JOINED: '队伍动态',
+  TEAM_ACTIVITY: '队伍活动',
 })[type] || '系统通知'
 
 export const notificationTime = (time) => {

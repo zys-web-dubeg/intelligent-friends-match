@@ -12,6 +12,7 @@ public interface NotificationService {
     String PARTNER_CREATED = "PARTNER_CREATED";
     String PARTNER_REMOVED = "PARTNER_REMOVED";
     String TEAM_JOINED = "TEAM_JOINED";
+    String TEAM_ACTIVITY = "TEAM_ACTIVITY";
 
     NotificationPage getNotifications(Long userId, int page, int size, boolean unreadOnly);
 

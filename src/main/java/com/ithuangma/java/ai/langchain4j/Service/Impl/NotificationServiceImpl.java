@@ -18,7 +18,7 @@ import java.util.Set;
 public class NotificationServiceImpl implements NotificationService {
     private static final Set<String> NOTIFICATION_TYPES = Set.of(
             MATCH_REQUEST, MATCH_ACCEPTED, MATCH_REJECTED, MATCH_CANCELLED,
-            PARTNER_CREATED, PARTNER_REMOVED, TEAM_JOINED);
+            PARTNER_CREATED, PARTNER_REMOVED, TEAM_JOINED, TEAM_ACTIVITY);
     private static final Set<String> TARGET_TYPES = Set.of("team", "match_request", "partner");
 
     private final NotificationMapper notificationMapper;
