@@ -17,6 +17,24 @@ class TeamAiTriggerPolicyTest {
     }
 
     @Test
+    void triggersForAssistantNameAndCommonMentionVariants() {
+        assertTrue(policy.shouldAIParticipate("AI助手"));
+        assertTrue(policy.shouldAIParticipate("ai 助手，帮我总结讨论"));
+        assertTrue(policy.shouldAIParticipate("AI助手帮我安排一下计划"));
+        assertTrue(policy.shouldAIParticipate("大家讨论完了，@AI助手 总结一下"));
+        assertTrue(policy.shouldAIParticipate("＠ AI 助手 帮我想个方案"));
+        assertTrue(policy.shouldAIParticipate("@小智 你好"));
+    }
+
+    @Test
+    void doesNotConfuseOtherNamesEmailsAndDiscussionWithCallingTheAssistant() {
+        assertFalse(policy.shouldAIParticipate("@aiden 请看一下"));
+        assertFalse(policy.shouldAIParticipate("请发到 team@ai.com"));
+        assertFalse(policy.shouldAIParticipate("我们正在开发AI助手功能"));
+        assertFalse(policy.shouldAIParticipate("这个AI助手很好用"));
+    }
+
+    @Test
     void doesNotTriggerForOrdinaryQuestions() {
         assertFalse(policy.shouldAIParticipate("这个问题怎么解决？"));
         assertFalse(policy.shouldAIParticipate("今晚学习什么？"));

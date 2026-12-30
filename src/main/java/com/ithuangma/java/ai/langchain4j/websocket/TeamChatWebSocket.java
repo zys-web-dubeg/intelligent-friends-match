@@ -8,8 +8,14 @@ import com.ithuangma.java.ai.langchain4j.Service.UserPresenceService;
 import com.ithuangma.java.ai.langchain4j.assistant.TeamChatAssistant;
 import com.ithuangma.java.ai.langchain4j.util.JwtUtils;
 import com.ithuangma.java.ai.langchain4j.util.SpringContextUtil;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Component;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import jakarta.websocket.*;
 import jakarta.websocket.server.PathParam;
@@ -17,13 +23,19 @@ import jakarta.websocket.server.ServerEndpoint;
 import java.io.IOException;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.TimeUnit;
 
 @ServerEndpoint("/websocket/team/{teamId}/{userId}")
 @Component
 public class TeamChatWebSocket {
+    private static final Logger log = LoggerFactory.getLogger(TeamChatWebSocket.class);
+    private static final ConcurrentHashMap<String, Boolean> aiRepliesInProgress = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<AiConversationKey, Boolean> activeAiConversations = new ConcurrentHashMap<>();
 
     // 存储所有连接的会话
     private static CopyOnWriteArraySet<TeamChatWebSocket> webSocketSet = new CopyOnWriteArraySet<>();
@@ -87,6 +99,14 @@ public class TeamChatWebSocket {
         System.out.println("用户 " + userId + " 连接到队伍 " + teamId + "，当前连接数：" + webSocketSet.size());
 
         sendMessage("{\"type\":\"CONNECT\",\"message\":\"连接成功\",\"userId\":\"" + userId + "\",\"teamId\":\"" + teamId + "\"}");
+        activeAiConversations.compute(conversationKey(), (key, active) -> {
+            sendConversationState(Boolean.TRUE.equals(active));
+            return active;
+        });
+        aiRepliesInProgress.computeIfPresent(teamId, (currentTeam, active) -> {
+            sendEvent(Map.of("type", "AI_THINKING", "thinking", true));
+            return active;
+        });
     }
 
     @OnClose
@@ -113,6 +133,12 @@ public class TeamChatWebSocket {
 
         try {
             ChatMessageDto chatMessage = objectMapper.readValue(message, ChatMessageDto.class);
+            if ("AI_CONVERSATION_START".equals(chatMessage.getType())
+                    || "AI_CONVERSATION_END".equals(chatMessage.getType())) {
+                userPresenceService.touchActive(Long.valueOf(userId));
+                setAiConversationActive("AI_CONVERSATION_START".equals(chatMessage.getType()));
+                return;
+            }
             String content = chatMessage.getContent();
             if (content == null || content.isBlank() || content.codePointCount(0, content.length()) > 2000) {
                 sendMessage("{\"type\":\"ERROR\",\"message\":\"消息需为 1–2000 个字符\"}");
@@ -120,14 +146,7 @@ public class TeamChatWebSocket {
             }
             userPresenceService.touchActive(Long.valueOf(userId));
 
-            // 根据消息类型进行不同处理
-            if ("AI_TRIGGER".equals(chatMessage.getType())) {
-                // 处理AI触发消息
-                handleAITrigger(chatMessage.getContent());
-            } else {
-                // 处理普通消息
-                handleNormalMessage(chatMessage);
-            }
+            handleNormalMessage(chatMessage);
         } catch (Exception e) {
             e.printStackTrace();
             try {
@@ -150,94 +169,117 @@ public class TeamChatWebSocket {
                 .timestamp(new java.util.Date())
                 .build();
 
-        // 检查会话是否存在，如果不存在则创建
-        ChatSession chatSession = mongoTemplate.findById(teamId, ChatSession.class, "chat_sessions");
-        if (chatSession == null) {
-            // 创建新的会话，初始化参与者列表
-            java.util.List<String> participants = new java.util.ArrayList<>();
-            participants.add(userId);
-            chatSession = ChatSession.builder()
-                    .id(teamId)
-                    .sessionId(teamId)
-                    .type("GROUP")
-                    .teamId(teamId)
-                    .participants(participants)
-                    .messages(new java.util.ArrayList<>(java.util.List.of(dbMessage)))
-                    .lastActiveTime(new java.util.Date())
-                    .build();
-            mongoTemplate.save(chatSession, "chat_sessions");
-        } else {
-            // 添加消息到现有会话
-            if (chatSession.getMessages() == null) {
-                chatSession.setMessages(new java.util.ArrayList<>());
-            }
-            chatSession.getMessages().add(dbMessage);
-            chatSession.setLastActiveTime(new java.util.Date());
-            // 确保参与者列表包含当前用户（向前兼容已有数据的初始化）
-            if (chatSession.getParticipants() == null) {
-                chatSession.setParticipants(new java.util.ArrayList<>());
-            }
-            if (!chatSession.getParticipants().contains(userId)) {
-                chatSession.getParticipants().add(userId);
-            }
-            mongoTemplate.save(chatSession, "chat_sessions");
-        }
+        appendMessage(dbMessage);
 
         // 向队伍中的所有成员广播消息
         broadcastToTeam(teamId, userId, chatMessage.getContent(), dbMessage.getTimestamp());
 
-        // 检查是否需要AI参与（例如，消息中包含特定关键词）
-        if (teamAiTriggerPolicy.shouldAIParticipate(chatMessage.getContent())) {
-            // 异步生成AI回复，避免阻塞当前消息处理
+        boolean calledAssistant = "AI_TRIGGER".equals(chatMessage.getType())
+                || teamAiTriggerPolicy.shouldAIParticipate(chatMessage.getContent());
+        if (calledAssistant && !activeAiConversations.containsKey(conversationKey())) {
+            setAiConversationActive(true);
+        }
+        if (calledAssistant || activeAiConversations.containsKey(conversationKey())) {
             handleAITrigger(chatMessage.getContent());
         }
     }
 
-    // 处理AI触发
-    private void handleAITrigger(String content) {
-        ChatSession chatSession = mongoTemplate.findById(teamId, ChatSession.class, "chat_sessions");
-        if (chatSession == null) {
-            // 如果没有会话，创建一个空会话（AI触发场景，参与者列表初始为空）
-            chatSession = ChatSession.builder()
-                    .id(teamId)
-                    .sessionId(teamId)
-                    .type("GROUP")
-                    .teamId(teamId)
-                    .participants(new java.util.ArrayList<>())
-                    .messages(new java.util.ArrayList<>())
-                    .lastActiveTime(new java.util.Date())
-                    .build();
-            mongoTemplate.save(chatSession, "chat_sessions");
-        }
+    private AiConversationKey conversationKey() {
+        return new AiConversationKey(teamId, userId);
+    }
 
-        // 异步生成AI回复，避免阻塞当前消息处理
-        final ChatSession finalChatSession = chatSession;
-        final String userContent = content;
-        java.util.concurrent.CompletableFuture.runAsync(() -> {
-            try {
-                TeamChatAssistant teamChatAssistant = SpringContextUtil.getBean(TeamChatAssistant.class);
-                if (teamChatAssistant != null) {
-                    String aiReply = teamChatAssistant.generateTeamReply(teamId, "ai_assistant", userContent);
-                    String normalizedReply = normalizeAiMessageContent(aiReply);
-
-                    ChatMessage aiMessage = ChatMessage.builder()
-                            .senderId("ai_assistant")
-                            .senderType("AI")
-                            .content(normalizedReply)
-                            .timestamp(new java.util.Date())
-                            .build();
-
-                    finalChatSession.getMessages().add(aiMessage);
-                    finalChatSession.setLastActiveTime(new java.util.Date());
-                    mongoTemplate.save(finalChatSession, "chat_sessions");
-
-                    sendAimessageToTeam(teamId, normalizedReply);
+    private void setAiConversationActive(boolean active) {
+        activeAiConversations.compute(conversationKey(), (key, previous) -> {
+            for (TeamChatWebSocket socket : webSocketSet) {
+                if (teamId.equals(socket.teamId) && userId.equals(socket.userId)) {
+                    socket.sendConversationState(active);
                 }
-            } catch (Exception e) {
-                System.err.println("AI回复生成失败: " + e.getMessage());
-                e.printStackTrace();
             }
+            return active ? true : null;
         });
+    }
+
+    private void sendConversationState(boolean active) {
+        sendEvent(Map.of("type", "AI_CONVERSATION", "active", active, "teamId", teamId, "userId", userId));
+    }
+
+    private void appendMessage(ChatMessage message) {
+        Update update = new Update()
+                .setOnInsert("sessionId", teamId)
+                .setOnInsert("type", "GROUP")
+                .setOnInsert("teamId", teamId)
+                .push("messages", message)
+                .set("lastActiveTime", message.getTimestamp());
+        if ("HUMAN".equals(message.getSenderType())) {
+            update.addToSet("participants", message.getSenderId());
+        }
+        Query sessionQuery = Query.query(Criteria.where("_id").is(teamId));
+        try {
+            mongoTemplate.upsert(sessionQuery, update, ChatSession.class, "chat_sessions");
+        } catch (DataIntegrityViolationException failure) {
+            for (String field : List.of("messages", "participants")) {
+                Query legacyQuery = Query.query(Criteria.where("_id").is(teamId).and(field).type(10));
+                mongoTemplate.updateFirst(legacyQuery, new Update().set(field, List.of()), ChatSession.class, "chat_sessions");
+            }
+            mongoTemplate.upsert(sessionQuery, update, ChatSession.class, "chat_sessions");
+        }
+    }
+
+    private void handleAITrigger(String content) {
+        if (aiRepliesInProgress.putIfAbsent(teamId, true) != null) {
+            sendEvent(Map.of("type", "ERROR", "code", "AI_BUSY",
+                    "message", "AI助手正在回答上一条请求。本次消息已发送到群聊，尚未提交给AI；请等待回复完成后直接重新发送问题，无需添加前缀。"));
+            return;
+        }
+        broadcastEvent(teamId, Map.of("type", "AI_THINKING", "thinking", true));
+        CompletableFuture.supplyAsync(() ->
+                SpringContextUtil.getBean(TeamChatAssistant.class).generateTeamReply(teamId, userId, content))
+                .orTimeout(60, TimeUnit.SECONDS)
+                .whenComplete((reply, failure) -> {
+                    try {
+                        if (failure != null) throw new IllegalStateException("Team AI generation failed", failure);
+                        String normalizedReply = normalizeAiMessageContent(reply);
+                        if (normalizedReply.isBlank()) throw new IllegalStateException("Team AI reply was empty");
+                        ChatMessage aiMessage = ChatMessage.builder()
+                                .senderId("ai_assistant")
+                                .senderType("AI")
+                                .content(normalizedReply)
+                                .timestamp(new Date())
+                                .build();
+                        appendMessage(aiMessage);
+                        sendAimessageToTeam(teamId, normalizedReply);
+                    } catch (Exception exception) {
+                        log.warn("队伍 {} AI回复生成失败", teamId, exception);
+                        broadcastEvent(teamId, Map.of("type", "ERROR", "code", "AI_REPLY_FAILED",
+                                "message", "AI助手暂时未能回复，请稍后重新发送问题重试；已开启的连续对话无需添加前缀。"));
+                    } finally {
+                        aiRepliesInProgress.computeIfPresent(teamId, (currentTeam, active) -> {
+                            broadcastEvent(teamId, Map.of("type", "AI_THINKING", "thinking", false));
+                            return null;
+                        });
+                    }
+                });
+    }
+
+    private void sendEvent(Map<String, Object> event) {
+        try {
+            sendMessage(objectMapper.writeValueAsString(event));
+        } catch (IOException exception) {
+            log.warn("队伍聊天事件序列化失败", exception);
+        }
+    }
+
+    private static void broadcastEvent(String teamId, Map<String, Object> event) {
+        try {
+            String json = objectMapper.writeValueAsString(event);
+            for (TeamChatWebSocket socket : webSocketSet) {
+                if (teamId.equals(socket.teamId)) {
+                    socket.sendMessage(json);
+                }
+            }
+        } catch (IOException exception) {
+            log.warn("队伍聊天事件序列化失败", exception);
+        }
     }
 
     @OnError
@@ -250,10 +292,10 @@ public class TeamChatWebSocket {
     }
 
     // 发送消息给当前连接
-    public void sendMessage(String message) {
+    public synchronized void sendMessage(String message) {
         try {
             this.session.getBasicRemote().sendText(message);
-        } catch (IOException e) {
+        } catch (IOException | IllegalStateException e) {
             e.printStackTrace();
         }
     }
@@ -272,11 +314,7 @@ public class TeamChatWebSocket {
 
             for (TeamChatWebSocket item : webSocketSet) {
                 if (item.teamId.equals(teamId)) {
-                    try {
-                        item.session.getBasicRemote().sendText(json);
-                    } catch (IOException e) {
-                        e.printStackTrace();
-                    }
+                    item.sendMessage(json);
                 }
             }
         } catch (Exception e) {
@@ -305,11 +343,7 @@ public class TeamChatWebSocket {
 
             for (TeamChatWebSocket item : webSocketSet) {
                 if (item.teamId.equals(teamId)) {
-                    try {
-                        item.session.getBasicRemote().sendText(json);
-                    } catch (IOException e) {
-                        e.printStackTrace();
-                    }
+                    item.sendMessage(json);
                 }
             }
         } catch (Exception e) {
@@ -328,6 +362,8 @@ public class TeamChatWebSocket {
         }
         return normalized;
     }
+
+    private record AiConversationKey(String teamId, String userId) {}
 
     // 用于反序列化前端发送的消息
 

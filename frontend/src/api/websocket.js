@@ -11,6 +11,7 @@ class WebSocketService {
       connect: [],
       error: [],
       close: [],
+      ai_conversation: [],
       ai_thinking: [],
       ai_trigger: []
     }
@@ -57,6 +58,9 @@ class WebSocketService {
         // 错误消息
         else if (msgType === 'ERROR') {
           this.notify('error', data)
+        }
+        else if (msgType === 'AI_CONVERSATION') {
+          this.notify('ai_conversation', data)
         }
         // AI思考状态
         else if (msgType === 'AI_THINKING') {
@@ -112,30 +116,14 @@ class WebSocketService {
     return false
   }
 
-  // 检查消息是否包含触发AI的关键字
-  triggerAIIfNeeded(messageContent) {
-    if (!messageContent) return
-
-    // AI触发关键词列表
-    const aiTriggerKeywords = [
-      'AI', '助手', '帮忙', '建议', '怎么看', '想法', '分析',
-      '帮我', '帮我想', '智能', '机器人', '小智', '咨询', '意见'
-    ]
-
-    const containsKeyword = aiTriggerKeywords.some(keyword =>
-        messageContent.toLowerCase().includes(keyword.toLowerCase())
-    )
-
-    if (containsKeyword) {
-      // 发送AI触发通知
-      this.sendAIActivationNotice(messageContent)
-    }
-  }
-
-  // 发送AI激活通知
-  sendAIActivationNotice(content) {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.send(content, 'AI_TRIGGER');
+  setAiConversation(active) {
+    if (!this.isConnected()) return false
+    try {
+      this.ws.send(JSON.stringify({ type: active ? 'AI_CONVERSATION_START' : 'AI_CONVERSATION_END' }))
+      return true
+    } catch {
+      this.notify('error', { type: 'ERROR', message: '助手对话状态更新失败，请检查连接' })
+      return false
     }
   }
 

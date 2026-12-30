@@ -3,12 +3,14 @@ package com.ithuangma.java.ai.langchain4j.websocket;
 import org.junit.jupiter.api.Test;
 import com.ithuangma.java.ai.langchain4j.Service.UserPresenceService;
 import com.ithuangma.java.ai.langchain4j.Story.ChatSession;
+import com.ithuangma.java.ai.langchain4j.Story.ChatMessage;
 import com.ithuangma.java.ai.langchain4j.util.JwtUtils;
 import jakarta.websocket.Session;
 import jakarta.websocket.RemoteEndpoint;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.mockito.ArgumentCaptor;
-import java.util.ArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -24,11 +26,12 @@ class TeamChatWebSocketTest {
         socket.onOpen(session, "phase2-test-team", "8");
         try {
             verify(presence).connected(8L, "connection-8");
-            ChatSession stored = ChatSession.builder().messages(new ArrayList<>()).participants(new ArrayList<>()).build();
-            when(mongo.findById("phase2-test-team", ChatSession.class, "chat_sessions")).thenReturn(stored);
             socket.onMessage("{\"type\":\"MESSAGE\",\"content\":\"一起学习😀🎉❤️\"}", session);
-            assertEquals("一起学习😀🎉❤️", stored.getMessages().get(0).getContent());
-            verify(mongo).save(stored, "chat_sessions");
+            ArgumentCaptor<Update> stored = ArgumentCaptor.forClass(Update.class);
+            verify(mongo).upsert(any(Query.class), stored.capture(), eq(ChatSession.class), eq("chat_sessions"));
+            ChatMessage message = (ChatMessage) stored.getValue().getUpdateObject()
+                    .get("$push", org.bson.Document.class).get("messages");
+            assertEquals("一起学习😀🎉❤️", message.getContent());
             verify(presence).touchActive(8L);
             verify(session.getBasicRemote()).sendText(contains("一起学习😀🎉❤️"));
         } finally {
@@ -48,9 +51,9 @@ class TeamChatWebSocketTest {
             socket.onMessage("{\"content\":\"" + "😀".repeat(2001) + "\"}", session);
             verifyNoInteractions(mongo);
             ArgumentCaptor<String> replies = ArgumentCaptor.forClass(String.class);
-            verify(session.getBasicRemote(), times(3)).sendText(replies.capture());
-            assertTrue(replies.getAllValues().get(1).contains("ERROR"));
+            verify(session.getBasicRemote(), times(4)).sendText(replies.capture());
             assertTrue(replies.getAllValues().get(2).contains("ERROR"));
+            assertTrue(replies.getAllValues().get(3).contains("ERROR"));
         } finally {
             socket.onClose();
         }

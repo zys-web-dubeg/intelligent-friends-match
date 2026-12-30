@@ -5,7 +5,7 @@
     <div class="page-header glass-effect">
       <div class="header-info">
         <h2>{{ team?.name || '队伍详情' }}</h2>
-        <p>成员数：{{ visibleMembers.length }}</p>
+        <p>成员数：{{ members.length }} 位真人 · 1 位 AI助手（共 {{ visibleMembers.length }} 位）</p>
       </div>
       <el-tag v-if="team" :type="accessLevelTag(team.accessLevel)" class="access-tag">
         {{ accessLevelText(team.accessLevel) }}
@@ -58,7 +58,7 @@
             <li v-for="member in visibleMembers" :key="member.id" class="member-item">
               <div class="member-avatar">
                 <i v-if="member.senderType === 'AI'" class="fa-solid fa-robot"></i>
-                <img v-else-if="member.avatar" :src="member.avatar" alt="avatar" />
+                <img v-else-if="member.avatar && !failedAvatars[member.avatar]" :src="member.avatar" :alt="`${member.nickname || '成员'}的头像`" @error="markAvatarFailed(member.avatar)" />
                 <i v-else class="fa-solid fa-user"></i>
               </div>
               <div class="member-info">
@@ -102,7 +102,7 @@
               <div v-else class="chat-message">
                 <div class="message-avatar">
                   <i v-if="msg.senderType === 'AI'" class="fa-solid fa-robot"></i>
-                  <img v-else-if="msg.senderAvatar" :src="msg.senderAvatar" alt="avatar" />
+                  <img v-else-if="messageAvatar(msg)" :src="messageAvatar(msg)" :alt="`${msg.senderName || '成员'}的头像`" @error="markAvatarFailed(messageAvatar(msg))" />
                   <i v-else class="fa-solid fa-user"></i>
                 </div>
                 <div class="message-content">
@@ -116,14 +116,35 @@
                 </div>
               </div>
             </div>
+            <div v-if="aiThinking" class="ai-thinking" role="status" aria-live="polite">
+              <i class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i>
+              AI助手正在思考，请稍候…
+            </div>
           </div>
           <div class="chat-input">
+            <div class="ai-toolbar">
+              <el-button v-if="!aiConversationActive" class="conversation-button" size="small" plain :loading="aiConversationPending" :disabled="!wsConnected || !aiConversationReady" @click="setAiConversation(true)">
+                @ AI助手
+              </el-button>
+              <template v-else>
+                <el-tag class="conversation-status" type="success" size="small">连续对话中</el-tag>
+                <el-button class="conversation-button" size="small" plain :loading="aiConversationPending" :disabled="!wsConnected || !aiConversationReady" @click="setAiConversation(false)">结束对话</el-button>
+              </template>
+              <span role="status" aria-live="polite">
+                {{ !wsConnected ? '连接恢复后可继续对话' : !aiConversationReady ? '正在同步助手对话状态…' : aiConversationActive ? '直接发送即可继续提问，无需前缀；群成员均可看到对话' : '点击开启连续对话，或发送 @AI助手 唤醒' }}
+              </span>
+              <span v-if="aiConversationActive && aiThinking" class="ai-conversation-hint">请等本次回复完成后再追问；结束对话后，本次回复仍会送达。</span>
+            </div>
+            <div v-if="aiError" class="ai-error" role="alert">
+              <span>{{ aiError }}</span>
+              <el-button size="small" :disabled="!wsConnected || !aiConversationReady || aiThinking || aiConversationPending" @click="prepareAiRetry">{{ aiConversationActive ? '继续提问' : '开启助手对话' }}</el-button>
+            </div>
             <div class="input-wrapper">
               <EmojiPicker :disabled="!wsConnected" @select="insertEmoji" />
               <el-input
                 ref="messageInputRef"
                 v-model="inputMessage"
-                placeholder="输入消息..."
+                :placeholder="aiConversationActive ? '直接输入问题，无需添加前缀' : '输入群聊消息，或点击 AI助手 开启对话'"
                 aria-label="输入队伍消息"
                 :disabled="!wsConnected"
                 @keydown.enter.exact="handleEnter"
@@ -132,13 +153,11 @@
                 clearable
                 class="message-input"
               >
-                <template #append>
-                  <el-button class="send-btn" @click="sendMessage" :disabled="!wsConnected || !inputMessage.trim() || isMessageTooLong(inputMessage)">
-                    <i class="fa-solid fa-paper-plane"></i>
-                    <span>发送</span>
-                  </el-button>
-                </template>
               </el-input>
+              <el-button class="send-btn" @click="sendMessage" :disabled="!wsConnected || !inputMessage.trim() || isMessageTooLong(inputMessage)">
+                <i class="fa-solid fa-paper-plane"></i>
+                <span>发送</span>
+              </el-button>
             </div>
             <p class="composer-hint" :class="{ 'is-too-long': isMessageTooLong(inputMessage) }">
               {{ messageLength(inputMessage) }} / {{ MAX_MESSAGE_LENGTH }} 字符 · {{ wsConnected ? 'Enter 发送' : '连接恢复后可发送，已输入内容会保留' }}
@@ -158,7 +177,7 @@ import wsService from '@/api/websocket'
 import { getUser } from '@/api/authService'
 import apiClient from '@/api/httpClient'
 import { ElMessage } from 'element-plus'
-import { getUserProfilesBatch } from '@/api/userProfileService'
+import { getUserProfilesBatch, getUserProfile } from '@/api/userProfileService'
 import { getUsersBatch, getUserById } from '@/api/userService'
 import { getTeamChatHistory } from '@/api/chatHistoryService'
 import PageNavigation from '@/components/PageNavigation.vue'
@@ -193,8 +212,43 @@ const { rememberSelection, insertEmoji } = useEmojiInput(inputMessage, messageIn
 const wsConnected = ref(false)
 const messageContainer = ref(null)
 
-// 用户头像缓存
-const userAvatarCache = ref({})
+const senderCache = ref({})
+const failedAvatars = ref({})
+const senderRequests = new Map()
+
+const senderDetails = (senderId) => {
+  const member = members.value.find(item => String(item.userId) === String(senderId))
+  const cached = senderCache.value[String(senderId)]
+  const currentUser = String(senderId) === String(user?.id) ? user : null
+  return {
+    senderName: member?.nickname || cached?.username || currentUser?.nickname || currentUser?.username || `用户${senderId}`,
+    senderAvatar: member?.avatar || cached?.avatar || currentUser?.avatar || null
+  }
+}
+
+const messageAvatar = (message) => {
+  const avatar = senderDetails(message.senderId).senderAvatar || message.senderAvatar
+  return avatar && !failedAvatars.value[avatar] ? avatar : null
+}
+
+const markAvatarFailed = (avatar) => {
+  if (avatar) failedAvatars.value[avatar] = true
+}
+
+const loadSenderDetails = (senderId) => {
+  if (senderRequests.has(String(senderId))) return senderRequests.get(String(senderId))
+  const request = Promise.allSettled([getUserById(senderId), getUserProfile(senderId)]).then(([userResult, profileResult]) => {
+    if (disposed) return
+    const userInfo = userResult.status === 'fulfilled' && userResult.value.code === 200 ? userResult.value.data : null
+    const profile = profileResult.status === 'fulfilled' && profileResult.value.code === 200 ? profileResult.value.data : null
+    senderCache.value[String(senderId)] = { username: userInfo?.username, avatar: profile?.avatar }
+    messages.value.forEach(message => {
+      if (String(message.senderId) === String(senderId)) Object.assign(message, senderDetails(senderId))
+    })
+  }).finally(() => senderRequests.delete(String(senderId)))
+  senderRequests.set(String(senderId), request)
+  return request
+}
 
 const scrollToBottom = () => {
   nextTick(() => {
@@ -204,6 +258,10 @@ const scrollToBottom = () => {
 }
 
 const aiThinking = ref(false)
+const aiError = ref('')
+const aiConversationActive = ref(false)
+const aiConversationReady = ref(false)
+const aiConversationPending = ref(false)
 const aiOnline = ref(false) // AI助手在线状态
 
 const showInitialAIMessage = () => {
@@ -215,7 +273,7 @@ const showInitialAIMessage = () => {
     senderType: 'AI',
     senderId: 'ai_assistant',
     senderName: 'AI助手',
-    content: '大家好，我是队伍聊天助手，已经加入当前队伍聊天。',
+    content: '大家好，我是队伍聊天助手。点击「@ AI助手」或发送「AI助手，帮我总结讨论」即可开启连续对话，之后直接提问就行。聊完点击「结束对话」恢复普通群聊，其他成员的聊天不会自动触发我。',
     timestamp: Date.now(),
     isMine: false,
     isInitialAI: true
@@ -247,6 +305,23 @@ const formatTime = (timestamp) => {
   return date.toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit'})
 }
 
+const setAiConversation = (active) => {
+  if (!wsConnected.value || !aiConversationReady.value || aiConversationPending.value) return
+  aiError.value = ''
+  aiConversationPending.value = true
+  if (!wsService.setAiConversation(active)) {
+    aiConversationPending.value = false
+    ElMessage.error('助手对话状态更新失败，请检查连接')
+    return
+  }
+  if (active) messageInputRef.value?.focus()
+}
+
+const prepareAiRetry = () => {
+  if (!aiConversationActive.value) setAiConversation(true)
+  messageInputRef.value?.focus()
+}
+
 const sendMessage = () => {
   const content = inputMessage.value.trim()
   if (!content || !wsConnected.value) return
@@ -259,7 +334,7 @@ const sendMessage = () => {
   const userMessage = {
     content: content,
     senderId: user?.id,
-    senderName: user?.nickname || user?.username || `用户${user?.id}`,
+    ...senderDetails(user?.id),
     senderType: 'USER',
     timestamp: Date.now(),
     type: 'MESSAGE',
@@ -291,16 +366,17 @@ const loadHistory = async () => {
     const response = await getTeamChatHistory(teamId)
     if (disposed) return
     const history = (Array.isArray(response.data) ? response.data : []).map(message => {
-      const member = members.value.find(item => String(item.userId) === String(message.senderId))
       return { ...message, type: message.senderType === 'AI' ? 'AI_MESSAGE' : 'MESSAGE',
         isMine: String(message.senderId) === String(user?.id),
-        senderName: member?.nickname || (String(message.senderId) === String(user?.id) ? user?.username : `用户${message.senderId}`),
-        senderAvatar: member?.avatar }
+        ...senderDetails(message.senderId) }
     })
     const pendingMessages = messages.value.filter(message => !message.isInitialAI)
     const messageKey = message => `${message.senderId}:${new Date(message.timestamp).getTime()}:${message.content}`
     const historyKeys = new Set(history.map(messageKey))
     messages.value = [...history, ...pendingMessages.filter(message => !historyKeys.has(messageKey(message)))]
+    const unknownSenders = new Set(history.filter(message => message.senderType !== 'AI'
+      && !members.value.some(member => String(member.userId) === String(message.senderId))).map(message => message.senderId))
+    unknownSenders.forEach(senderId => loadSenderDetails(senderId))
     if (!messages.value.some(message => message.senderType === 'AI')) showInitialAIMessage()
     scrollToBottom()
   } catch {
@@ -309,7 +385,7 @@ const loadHistory = async () => {
 }
 
 // WebSocket 事件处理
-let unbindConnect, unbindMessage, unbindSystem, unbindError, unbindClose, unbindAIThinking, unbindAITrigger
+let unbindConnect, unbindMessage, unbindSystem, unbindError, unbindClose, unbindAIThinking, unbindAITrigger, unbindAIConversation
 
 onMounted(async () => {
   showInitialAIMessage()
@@ -336,18 +412,20 @@ onMounted(async () => {
     const userIds = teamMembers.map(member => member.userId)
     if (userIds.length > 0) {
       try {
-        const profilesRes = await getUserProfilesBatch(userIds)
+        const [profilesResult, usersResult] = await Promise.allSettled([getUserProfilesBatch(userIds), getUsersBatch(userIds)])
+        if (disposed) return
+        const profilesRes = profilesResult.status === 'fulfilled' ? profilesResult.value : null
         const profilesMap = {}
-        if (profilesRes.code === 200 && Array.isArray(profilesRes.data)) {
+        if (profilesRes?.code === 200 && Array.isArray(profilesRes.data)) {
           profilesRes.data.forEach(profile => {
             profilesMap[profile.userId] = profile
           })
         }
         
         // 同时获取用户基本信息（包括username）
-        const usersRes = await getUsersBatch(userIds)
+        const usersRes = usersResult.status === 'fulfilled' ? usersResult.value : null
         const usersMap = {}
-        if (usersRes.code === 200 && Array.isArray(usersRes.data)) {
+        if (usersRes?.code === 200 && Array.isArray(usersRes.data)) {
           usersRes.data.forEach(user => {
             usersMap[user.id] = user
           })
@@ -357,6 +435,7 @@ onMounted(async () => {
         members.value = teamMembers.map(member => {
           const profile = profilesMap[member.userId]
           const userInfo = usersMap[member.userId]
+          senderCache.value[String(member.userId)] = { username: userInfo?.username, avatar: profile?.avatar }
           return {
             ...member,
             avatar: profile?.avatar || null,
@@ -381,6 +460,8 @@ onMounted(async () => {
   // 注册WebSocket事件
   unbindConnect = wsService.on('connect', (data) => {
     wsConnected.value = true
+    aiConversationReady.value = false
+    aiConversationPending.value = false
     refreshPresence()
     console.log('已连接到聊天服务器')
     // 可选：如果需要显示连接成功的系统消息，取消下面的注释
@@ -389,16 +470,8 @@ onMounted(async () => {
   })
 
   unbindMessage = wsService.on('message', (data) => {
-    console.log('Received message data:', data)  // 调试日志
-    console.log('Current user id:', user?.id)    // 调试日志
-    
-    // 使用多种可能的字段名来判断是否是自己的消息
-    const isMine = String(data.senderUserId) === String(user?.id) || 
-                   String(data.senderId) === String(user?.id) ||
-                   String(data.sender_user_id) === String(user?.id) ||
-                   String(data.sender_id) === String(user?.id)
-    
-    console.log('Is mine:', isMine)  // 调试日志
+    const senderId = data.senderId ?? data.senderUserId ?? data.sender_user_id ?? data.sender_id
+    const isMine = String(senderId) === String(user?.id)
     
     // 检查是否是刚刚发送的消息（避免重复显示）
     const lastMessage = messages.value[messages.value.length - 1]
@@ -406,53 +479,28 @@ onMounted(async () => {
       // 如果是重复消息，只更新时间戳和类型，不添加新条目
       lastMessage.timestamp = data.timestamp || Date.now()
       lastMessage.type = data.type || 'MESSAGE'
+      Object.assign(lastMessage, senderDetails(senderId))
       return
     }
     
     // 构建消息对象
-    let processedMessage = {
+    const processedMessage = {
       ...data,
+      senderId,
       isMine,
-      senderType: data.senderType || (isMine ? 'USER' : 'USER'),
-      senderName: data.senderName || (isMine ? (user?.nickname || user?.username || `用户${user?.id}`) : `未知伙伴`)
-    }
-    
-    // 如果是用户消息且不是自己的消息，尝试从缓存获取头像和用户名
-    if (!isMine && data.senderId && data.senderType !== 'AI') {
-      const cachedAvatar = userAvatarCache.value[data.senderId]
-      if (cachedAvatar) {
-        processedMessage.senderAvatar = cachedAvatar
-      }
-      
-      // 如果没有用户名，尝试从成员列表中获取
-      if (!processedMessage.senderName || processedMessage.senderName === '未知伙伴') {
-        const member = members.value.find(m => m.userId === data.senderId)
-        if (member) {
-          processedMessage.senderName = member.nickname || member.username || `用户${member.userId}`
-        } else {
-          // 如果成员列表中没有找到，尝试单独获取用户信息
-          getUserById(data.senderId).then(userRes => {
-            if (userRes.code === 200 && userRes.data) {
-              const user = userRes.data
-              // 更新消息中的用户名
-              const messageIndex = messages.value.findIndex(msg => msg === processedMessage)
-              if (messageIndex !== -1) {
-                messages.value[messageIndex].senderName = user.username || `用户${user.id}`
-              }
-            }
-          }).catch(err => {
-            console.error('获取用户信息失败:', err)
-          })
-        }
-      }
+      senderType: data.senderType || 'HUMAN',
+      ...senderDetails(senderId)
     }
 
     // 更新AI在线状态
     if (data.senderType === 'AI') {
       aiOnline.value = true
+      aiThinking.value = false
+      aiError.value = ''
     }
 
     messages.value.push(processedMessage)
+    if (data.senderType !== 'AI' && senderId != null && !senderCache.value[String(senderId)]) loadSenderDetails(senderId)
     scrollToBottom()
   })
 
@@ -469,23 +517,45 @@ onMounted(async () => {
 
   unbindError = wsService.on('error', (data) => {
     if (!wsService.isConnected()) wsConnected.value = false
+    if (data.code === 'AI_BUSY') {
+      ElMessage.warning(data.message)
+      return
+    }
+    if (data.code === 'AI_REPLY_FAILED') {
+      aiThinking.value = false
+      aiError.value = data.message || 'AI助手暂时未能回复，请稍后重新发送问题重试。'
+      scrollToBottom()
+      return
+    }
     ElMessage.error(data.message || '连接出错')
   })
 
   unbindClose = wsService.on('close', () => {
     wsConnected.value = false
     aiThinking.value = false
+    aiConversationReady.value = false
+    aiConversationPending.value = false
     refreshPresence()
     messages.value.push({type: 'SYSTEM', message: '连接已断开', timestamp: Date.now()})
     scrollToBottom()
+  })
+
+  unbindAIConversation = wsService.on('ai_conversation', (data) => {
+    if (String(data.teamId) !== String(teamId) || String(data.userId) !== String(user?.id)) return
+    aiConversationActive.value = data.active === true
+    aiConversationReady.value = true
+    aiConversationPending.value = false
+    aiError.value = ''
   })
 
   // AI思考状态
   unbindAIThinking = wsService.on('ai_thinking', (data) => {
     aiThinking.value = data.thinking || false
     if (data.thinking) {
+      aiError.value = ''
       aiOnline.value = true // AI开始思考表示在线
     }
+    scrollToBottom()
   })
 
   // AI触发状态
@@ -515,6 +585,7 @@ onUnmounted(() => {
   unbindClose?.()
   unbindAIThinking?.()
   unbindAITrigger?.()
+  unbindAIConversation?.()
   wsService.disconnect()
 })
 </script>
@@ -986,6 +1057,37 @@ onUnmounted(() => {
   border-top: 1px solid rgba(255, 255, 255, 0.1);
 }
 
+.chat-card :deep(.el-button) {
+  --el-button-bg-color: #1b293f;
+  --el-button-border-color: #3a4b65;
+  --el-button-text-color: #d7e3f4;
+  --el-button-hover-bg-color: #223b55;
+  --el-button-hover-border-color: #38bdf8;
+  --el-button-hover-text-color: #e0f2fe;
+  --el-button-active-bg-color: #183047;
+  --el-button-active-border-color: #0ea5e9;
+  --el-button-active-text-color: #e0f2fe;
+  --el-button-disabled-bg-color: #172235;
+  --el-button-disabled-border-color: #2c3b52;
+  --el-button-disabled-text-color: #7d8ea6;
+}
+
+.chat-card :deep(.el-button:focus-visible) {
+  outline: 2px solid #38bdf8;
+  outline-offset: 3px;
+}
+
+.conversation-button {
+  border-radius: 8px;
+}
+
+.conversation-status.el-tag {
+  --el-tag-bg-color: rgba(16, 185, 129, 0.12);
+  --el-tag-border-color: rgba(52, 211, 153, 0.35);
+  --el-tag-text-color: #6ee7b7;
+  border-radius: 6px;
+}
+
 .input-wrapper {
   position: relative;
   display: flex;
@@ -994,6 +1096,10 @@ onUnmounted(() => {
 }
 
 .message-input { min-width: 0; }
+.ai-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; color: #a8b5c9; font-size: 12px; }
+.ai-conversation-hint { width: 100%; color: #a8b5c9; line-height: 1.6; }
+.ai-thinking { display: flex; align-items: center; gap: 8px; padding: 10px; color: #7dd3fc; font-size: 13px; }
+.ai-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; color: #fda4af; font-size: 13px; line-height: 1.6; }
 .composer-hint { margin: 8px 0 0; color: #a8b5c9; font-size: 12px; }
 .composer-hint.is-too-long { color: #fda4af; }
 .history-notice { color: #fcd34d; line-height: 1.7; margin-bottom: 12px; }
@@ -1015,14 +1121,17 @@ onUnmounted(() => {
 }
 
 :deep(.message-input .el-input__wrapper) {
+  min-height: 44px;
+  box-sizing: border-box;
   padding-left: 12px;
   border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.05);
-  transition: all 0.3s ease;
+  background: #182338;
+  box-shadow: none;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
-:deep(.message-input .el-input__wrapper:focus) {
+:deep(.message-input .el-input__wrapper.is-focus) {
   border-color: #0ea5e9;
   box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.2);
 }
@@ -1033,28 +1142,49 @@ onUnmounted(() => {
 }
 
 :deep(.message-input .el-input__inner::placeholder) {
-  color: #64748b;
+  color: #8394ad;
 }
 
-.send-btn {
+:deep(.message-input.is-disabled .el-input__wrapper) {
+  background: #172235;
+  border-color: #2c3b52;
+  box-shadow: none;
+}
+
+:deep(.message-input.is-disabled .el-input__inner) {
+  -webkit-text-fill-color: #7d8ea6;
+}
+
+.chat-card .send-btn {
   display: flex;
   align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
   gap: 6px;
+  height: 44px;
+  margin: 0;
   padding: 10px 20px;
-  background: linear-gradient(135deg, #0ea5e9 0%, #8b5cf6 100%);
-  border: none;
+  background: #087ba8;
+  color: #f0f9ff;
+  border: 1px solid #1599c8;
   border-radius: 10px;
   font-weight: 500;
-  transition: all 0.3s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
 }
 
-.send-btn:hover:not([disabled]) {
-  transform: translateY(-2px);
-  box-shadow: 0 6px 20px rgba(14, 165, 233, 0.4);
+.chat-card .send-btn:hover:not(:disabled) {
+  background: #0a91c1;
+  border-color: #38bdf8;
 }
 
-.send-btn[disabled] {
-  opacity: 0.5;
+.chat-card .send-btn:active:not(:disabled) {
+  background: #06678e;
+}
+
+.chat-card .send-btn:disabled {
+  background: #1b293f;
+  border-color: #2c3b52;
+  color: #7d8ea6;
   cursor: not-allowed;
 }
 </style>
