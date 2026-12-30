@@ -44,23 +44,20 @@
 
           <aside class="side-column">
             <section class="detail-panel interaction-panel" aria-labelledby="interaction-title">
-              <h2 id="interaction-title">建立新的连接</h2>
-              <p>选择你希望一起做的事，给对方留一句真诚的招呼。</p>
-              <label for="detail-match-type">匹配类型</label>
-              <select id="detail-match-type" v-model="matchType" :disabled="isSelf || sending">
-                <option v-for="type in matchTypes" :key="type.value" :value="type.value">{{ type.label }}</option>
-              </select>
+              <h2 id="interaction-title">{{ relationship === 'matched' ? '伙伴关系' : '认识这位伙伴' }}</h2>
+              <p>给对方留一句真诚的招呼，聊聊想一起做的事。成为伙伴后，可加入多个个人分组。</p>
               <p v-if="relationshipError" class="relationship-note" role="status">{{ relationshipError }}</p>
-              <p v-if="relationship === 'matched'" class="relationship-note">你们已在当前类型下成为伙伴。</p>
-              <p v-else-if="relationship === 'sent'" class="relationship-note">当前类型的邀请已发出，请耐心等待对方回应。</p>
-              <RouterLink v-if="!isSelf" to="/partners?tab=sent">查看我的邀请 →</RouterLink>
+              <p v-if="relationship === 'matched'" class="relationship-note">你们已经是伙伴，可以在“更多伙伴操作”中管理分组。</p>
+              <p v-else-if="relationship === 'sent'" class="relationship-note">邀请已发出，请耐心等待对方回应。</p>
+              <p v-else-if="relationship === 'received'" class="relationship-note">对方已经向你发送邀请，请先处理收到的邀请。</p>
+              <RouterLink v-if="!isSelf" :to="relationship === 'matched' ? '/partners?tab=my-partners' : relationship === 'received' ? '/partners?tab=received' : '/partners?tab=sent'">{{ relationship === 'matched' ? '查看我的伙伴' : relationship === 'received' ? '查看收到的邀请' : '查看我的邀请' }} →</RouterLink>
               <p v-else class="relationship-note">这是你自己的资料，可以返回画像中心编辑。</p>
             </section>
 
             <section class="detail-panel future-actions" aria-labelledby="more-actions-title">
               <h2 id="more-actions-title">更多伙伴操作</h2>
-              <p>分组、举报和拉黑可查看交互预览。</p>
-              <PartnerActions v-if="!isSelf" :user-id="route.params.userId" :username="username" />
+              <p>匹配成功后可管理好友分组；举报和拉黑暂供预览。</p>
+              <PartnerActions v-if="!isSelf" :user-id="route.params.userId" :username="username" :relation-id="groupRelation?.relationId" />
               <div v-for="action in futureActions" :key="action.label" class="future-action">
                 <el-button disabled :title="action.note">{{ action.label }}</el-button>
                 <small>{{ action.note }}</small>
@@ -71,7 +68,7 @@
       </template>
 
       <el-dialog v-model="showInvite" title="发送匹配请求" width="min(480px, 92vw)" :close-on-click-modal="!sending" :close-on-press-escape="!sending" :show-close="!sending">
-        <p class="invite-description">向 {{ username }} 发送{{ matchTypeLabel }}邀请</p>
+        <p class="invite-description">向 {{ username }} 发送伙伴邀请</p>
         <el-input v-model="inviteMessage" type="textarea" :rows="4" maxlength="200" show-word-limit
           aria-label="邀请留言" placeholder="介绍一下自己，聊聊想一起做的事（选填）" :disabled="sending" />
         <p v-if="inviteError" class="invite-error" role="alert">{{ inviteError }}</p>
@@ -121,8 +118,6 @@ const matchTypes = [
   { value: 'friend', label: '交友' }, { value: 'study', label: '学习' }, { value: 'hobby', label: '兴趣' },
   { value: 'sports', label: '运动' }, { value: 'game', label: '游戏' }, { value: 'date', label: '恋爱' },
 ]
-const matchType = ref(matchTypes.some(type => type.value === route.query.matchType) ? route.query.matchType : 'friend')
-const matchTypeLabel = computed(() => matchTypes.find(type => type.value === matchType.value)?.label || '交友')
 const detailFields = [
   { key: 'interests', label: '兴趣爱好' }, { key: 'personalityTraits', label: '性格特征' },
   { key: 'communicationStyle', label: '沟通风格' }, { key: 'preferences', label: '交友偏好' },
@@ -136,16 +131,17 @@ const isSelf = computed(() => String(currentUser?.id) === String(route.params.us
 const returnRoute = computed(() => route.query.from === 'home' ? '/home' : {
   path: '/partners',
   query: { tab: ['recommend', 'my-partners', 'received', 'sent', 'ai-match'].includes(route.query.tab) ? route.query.tab : 'recommend',
-    matchType: matchTypes.some(type => type.value === route.query.matchType) ? route.query.matchType : 'friend' },
+    matchType: matchTypes.some(type => type.value === route.query.matchType) ? route.query.matchType : 'friend',
+    ...(typeof route.query.group === 'string' ? { group: route.query.group } : {}) },
 })
 const relationship = computed(() => {
-  const sameType = item => item.matchType === matchType.value
   const targetId = String(route.params.userId)
-  if (partners.value.some(item => String(item.partnerUserId) === targetId && sameType(item))) return 'matched'
-  if (sentRequests.value.some(item => String(item.toUserId) === targetId && sameType(item))) return 'sent'
-  if (pendingRequests.value.some(item => String(item.fromUserId) === targetId && sameType(item))) return 'received'
+  if (partners.value.some(item => String(item.partnerUserId) === targetId)) return 'matched'
+  if (sentRequests.value.some(item => String(item.toUserId) === targetId)) return 'sent'
+  if (pendingRequests.value.some(item => String(item.fromUserId) === targetId)) return 'received'
   return 'none'
 })
+const groupRelation = computed(() => partners.value.find(item => String(item.partnerUserId) === String(route.params.userId)))
 const fieldText = value => profileError.value ? '暂未获取' : value?.trim() || '暂未填写'
 let loadVersion = 0
 
@@ -176,7 +172,6 @@ const loadDetail = async () => {
   pendingRequests.value = []
   showInvite.value = false
   relationshipLoading.value = false
-  matchType.value = matchTypes.some(type => type.value === route.query.matchType) ? route.query.matchType : 'friend'
   if (!/^[1-9]\d*$/.test(targetId) || !Number.isSafeInteger(Number(targetId))) {
     userNotFound.value = true
     pageError.value = '用户资料地址无效'
@@ -216,10 +211,9 @@ const submitInvite = async () => {
   sending.value = true
   inviteError.value = ''
   const targetId = user.value.id
-  const selectedType = matchType.value
   try {
-    await sendMatchRequest(targetId, selectedType, inviteMessage.value.trim())
-    sentRequests.value.push({ toUserId: targetId, matchType: selectedType })
+    await sendMatchRequest(targetId, inviteMessage.value.trim())
+    sentRequests.value.push({ toUserId: targetId })
     showInvite.value = false
     ElMessage.success('匹配邀请已发送')
   } catch (error) {
@@ -255,8 +249,6 @@ dd { margin: 0; color: #e2e8f0; white-space: pre-wrap; overflow-wrap: anywhere; 
 .profile-tag { color: #a5e4da; background: #1c403f; border-radius: 6px; padding: 2px 10px; font-size: 12px; }
 .side-column { display: grid; gap: 24px; }
 .interaction-panel p, .future-actions > p { color: #a9bad1; font-size: 13px; line-height: 1.8; }
-.interaction-panel label { display: block; font-size: 12px; margin: 24px 0 10px; color: #a9bad1; }
-.interaction-panel select { width: 100%; border: 1px solid #405570; border-radius: 8px; background: #1c2d43; color: #e2e8f0; padding: 12px; font: inherit; font-size: 14px; }
 .interaction-panel a { display: inline-block; font-size: 13px; margin-top: 20px; }
 .interaction-panel .relationship-note { font-size: 12px; color: #d4bf99; margin-bottom: 0; }
 .future-action { display: flex; align-items: center; gap: 14px; padding: 10px 0; }

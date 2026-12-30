@@ -54,6 +54,11 @@
             <i class="fa-solid fa-handshake"></i>
             <span>伙伴匹配</span>
           </el-button>
+          <el-button class="menu-button group-button" :class="{ active: route.name === 'FriendGroups' }" aria-label="好友分组" title="好友分组" @click="router.push('/friend-groups')">
+            <i class="fa-solid fa-folder-open"></i>
+            <span>好友分组</span>
+          </el-button>
+          <NotificationDropdown />
           <el-button class="menu-button history-button" :class="{ active: route.name === 'ChatHistory' }" aria-label="聊天历史" title="聊天历史" @click="goToChatHistory">
             <i class="fa-solid fa-history"></i>
             <span>聊天历史</span>
@@ -81,6 +86,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { logout } from '@/api/authService'
 import { agents as defaultAgents, defaultAgentId } from '@/config/agents'
+import NotificationDropdown from '@/components/NotificationDropdown.vue'
 
 const props = defineProps({
   agents: { type: Array, default: () => defaultAgents },
@@ -208,6 +214,8 @@ const handleLogout = () => {
   position: relative;
   z-index: 1;
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   box-sizing: border-box;
 }
 
@@ -416,6 +424,7 @@ const handleLogout = () => {
     padding: 0;
     gap: 4px;
     overflow-x: auto;
+    overflow-y: hidden;
     min-width: 0;
     align-items: center;
   }

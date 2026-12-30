@@ -69,6 +69,18 @@ const routes = [
     meta: { requiresAuth: true },
   },
   {
+    path: '/notifications',
+    name: 'NotificationCenter',
+    component: () => import('@/views/NotificationCenter.vue'),
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/friend-groups',
+    name: 'FriendGroups',
+    component: () => import('@/views/FriendGroups.vue'),
+    meta: { requiresAuth: true },
+  },
+  {
     path: '/chat-history',
     name: 'ChatHistory',
     component: () => import('@/views/ChatHistory.vue'),

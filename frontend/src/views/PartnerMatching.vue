@@ -28,6 +28,7 @@
 
       <!-- 匹配类型选择器（推荐页使用） -->
       <div v-if="activeTab === 'recommend'" class="match-type-bar glass-effect">
+        <span class="recommendation-label">推荐方向</span>
         <div
           v-for="type in matchTypes"
           :key="type.value"
@@ -265,23 +266,32 @@
 
           <!-- 我的伙伴 -->
           <el-tab-pane label="我的伙伴" name="my-partners">
-            <div v-if="partnersLoading" class="loading-state">
+            <div class="group-filter-bar">
+              <div class="group-filters" role="group" aria-label="按好友分组筛选">
+                <button type="button" :class="{ selected: selectedGroupId === 'all' }" :aria-pressed="selectedGroupId === 'all'" @click="selectGroup('all')">全部伙伴 <span>{{ partnerList.length }}</span></button>
+                <button v-for="group in friendGroups" :key="group.id" type="button" :class="{ selected: selectedGroupId === String(group.id) }" :aria-pressed="selectedGroupId === String(group.id)" @click="selectGroup(String(group.id))">{{ group.name }} <span>{{ group.memberCount }}</span></button>
+              </div>
+              <RouterLink to="/friend-groups" class="manage-groups-link"><i class="fa-solid fa-folder-open" aria-hidden="true"></i> 管理分组</RouterLink>
+            </div>
+            <p v-if="groupsError" class="group-error" role="alert">{{ groupsError }} <button type="button" @click="loadFriendGroups">重新加载分组</button></p>
+            <div v-if="groupFilterError" class="empty-state" role="alert"><p>{{ groupFilterError }}</p><el-button @click="loadSelectedGroup">重新加载</el-button></div>
+            <div v-else-if="partnersLoading || groupFilterLoading" class="loading-state">
               <div class="loading-spinner"><i class="fa-solid fa-spinner fa-spin"></i></div>
               <p>加载中...</p>
             </div>
-            <div v-else-if="partnerList.length === 0" class="empty-state">
+            <div v-else-if="filteredPartnerList.length === 0" class="empty-state">
               <div class="empty-icon"><i class="fa-solid fa-users"></i></div>
-              <p>暂无伙伴</p>
-              <p class="empty-hint">去推荐页面寻找志同道合的伙伴吧</p>
+              <p>{{ selectedGroupId === 'all' ? '暂无伙伴' : '这个分组还没有伙伴' }}</p>
+              <p class="empty-hint">{{ selectedGroupId === 'all' ? '去推荐页面寻找志同道合的伙伴吧' : '在全部伙伴的更多操作中，将已匹配伙伴加入此分组' }}</p>
             </div>
             <div v-else class="partner-grid">
-              <div v-for="item in partnerList" :key="item.relationId" class="partner-card">
+              <div v-for="item in filteredPartnerList" :key="item.relationId" class="partner-card">
                 <div class="card-top">
                   <div class="user-avatar">
                     <img v-if="item.avatar" :src="item.avatar" alt="avatar" />
                     <i v-else class="fa-solid fa-user"></i>
                   </div>
-                  <el-tag size="small" class="match-type-tag">{{ matchTypeLabel(item.matchType) }}</el-tag>
+                  <el-tag size="small" class="partner-status-tag">已是伙伴</el-tag>
                 </div>
                 <div class="user-info">
                   <div class="user-id">{{ item.username || `伙伴 ${item.partnerUserId}` }}</div>
@@ -292,8 +302,8 @@
                   </div>
                 </div>
                 <div class="card-actions">
-                  <RouterLink class="profile-detail-link" :to="profileRoute(item.partnerUserId, item.matchType)">查看资料</RouterLink>
-                  <PartnerActions :user-id="item.partnerUserId" :username="item.username || `伙伴 ${item.partnerUserId}`" />
+                  <RouterLink class="profile-detail-link" :to="profileRoute(item.partnerUserId)">查看资料</RouterLink>
+                  <PartnerActions :user-id="item.partnerUserId" :username="item.username || `伙伴 ${item.partnerUserId}`" :relation-id="item.relationId" @groups-updated="loadFriendGroups" />
                   <el-button size="small" class="action-btn unmatch-btn" @click="handleUnmatch(item.relationId)">
                     <i class="fa-solid fa-link-slash"></i>
                     <span>解除</span>
@@ -325,10 +335,6 @@
                 <div class="user-info">
                   <div class="user-id">来自 {{ item.username || `伙伴 ${item.fromUserId}` }}</div>
                   <OnlineStatus :user="presenceUsers[item.fromUserId]" />
-                  <div v-if="item.matchType" class="info-line">
-                    <i class="fa-solid fa-tag"></i>
-                    <span>{{ matchTypeLabel(item.matchType) }}</span>
-                  </div>
                   <div v-if="item.message" class="info-line">
                     <i class="fa-solid fa-message"></i>
                     <span>{{ item.message }}</span>
@@ -370,10 +376,6 @@
                 <div class="user-info">
                   <div class="user-id">发给 {{ item.username || `伙伴 ${item.toUserId}` }}</div>
                   <OnlineStatus :user="presenceUsers[item.toUserId]" />
-                  <div v-if="item.matchType" class="info-line">
-                    <i class="fa-solid fa-tag"></i>
-                    <span>{{ matchTypeLabel(item.matchType) }}</span>
-                  </div>
                   <div v-if="item.message" class="info-line">
                     <i class="fa-solid fa-message"></i>
                     <span>{{ item.message }}</span>
@@ -395,7 +397,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, nextTick, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { v4 as uuidv4 } from 'uuid'
 import AppLayout from '@/layouts/AppLayout.vue'
@@ -404,6 +406,8 @@ import OnlineStatus from '@/components/OnlineStatus.vue'
 import PartnerActions from '@/components/PartnerActions.vue'
 import { useUserPresence } from '@/composables/useUserPresence'
 import { useEmojiInput, MAX_MESSAGE_LENGTH, messageLength, isMessageTooLong } from '@/composables/useEmojiInput'
+import { refreshNotifications } from '@/composables/useNotifications'
+import { getFriendGroups, getGroupRelationIds } from '@/api/friendGroupService'
 import {
   getRecommendations,
   sendMatchRequest,
@@ -426,10 +430,10 @@ const supportedTabs = ['recommend', 'ai-match', 'my-partners', 'received', 'sent
 
 const activeTab = ref(supportedTabs.includes(route.query.tab) ? route.query.tab : 'recommend')
 const currentMatchType = ref(['friend', 'study', 'hobby', 'sports', 'game', 'date'].includes(route.query.matchType) ? route.query.matchType : 'friend')
-const profileRoute = (userId, matchType = currentMatchType.value) => ({
+const profileRoute = (userId) => ({
   name: 'UserProfileDetail',
   params: { userId },
-  query: { tab: activeTab.value, matchType },
+  query: { tab: activeTab.value, matchType: currentMatchType.value, ...(selectedGroupId.value !== 'all' ? { group: selectedGroupId.value } : {}) },
 })
 
 watch([activeTab, currentMatchType], ([tab, matchType]) => {
@@ -456,6 +460,63 @@ const recommendLoading = ref(false)
 // 我的伙伴
 const partnerList = ref([])
 const partnersLoading = ref(false)
+const friendGroups = ref([])
+const groupsError = ref('')
+const selectedGroupId = ref(typeof route.query.group === 'string' && /^[1-9]\d*$/.test(route.query.group) ? route.query.group : 'all')
+const groupRelationIds = ref([])
+const groupFilterLoading = ref(false)
+const groupFilterError = ref('')
+const filteredPartnerList = computed(() => {
+  if (selectedGroupId.value === 'all') return partnerList.value
+  const relationIds = new Set(groupRelationIds.value.map(String))
+  return partnerList.value.filter(partner => relationIds.has(String(partner.relationId)))
+})
+let groupLoadVersion = 0
+
+const loadSelectedGroup = async () => {
+  const version = ++groupLoadVersion
+  groupRelationIds.value = []
+  groupFilterError.value = ''
+  groupFilterLoading.value = selectedGroupId.value !== 'all'
+  if (selectedGroupId.value === 'all') return
+  try {
+    const response = await getGroupRelationIds(selectedGroupId.value)
+    if (version === groupLoadVersion) groupRelationIds.value = response.data || []
+  } catch (failure) {
+    if (version === groupLoadVersion) groupFilterError.value = failure.message || '分组伙伴加载失败'
+  } finally {
+    if (version === groupLoadVersion) groupFilterLoading.value = false
+  }
+}
+
+const loadFriendGroups = async () => {
+  groupsError.value = ''
+  try {
+    const response = await getFriendGroups()
+    friendGroups.value = response.data || []
+    if (selectedGroupId.value !== 'all' && !friendGroups.value.some(group => String(group.id) === selectedGroupId.value)) {
+      selectGroup('all')
+    } else {
+      await loadSelectedGroup()
+    }
+  } catch (failure) {
+    groupsError.value = failure.message || '分组加载失败'
+    if (selectedGroupId.value !== 'all') await loadSelectedGroup()
+  }
+}
+
+const selectGroup = (groupId) => {
+  if (selectedGroupId.value !== groupId) selectedGroupId.value = groupId
+  const query = { ...route.query, tab: 'my-partners' }
+  if (groupId === 'all') delete query.group
+  else query.group = groupId
+  router.replace({ path: '/partners', query })
+}
+
+watch(selectedGroupId, loadSelectedGroup)
+watch(() => route.query.group, (groupId) => {
+  selectedGroupId.value = typeof groupId === 'string' && /^[1-9]\d*$/.test(groupId) ? groupId : 'all'
+})
 
 // 收到的请求
 const receivedList = ref([])
@@ -467,7 +528,7 @@ const sentList = ref([])
 const sentLoading = ref(false)
 const { presenceUsers } = useUserPresence(() => ({
   recommend: recommendList.value.map(item => item.userProfile?.userId),
-  'my-partners': partnerList.value.map(item => item.partnerUserId),
+  'my-partners': filteredPartnerList.value.map(item => item.partnerUserId),
   received: receivedList.value.map(item => item.fromUserId),
   sent: sentList.value.map(item => item.toUserId),
 })[activeTab.value] || [])
@@ -486,12 +547,6 @@ const aiSending = ref(false)
 const aiMemoryId = ref(null)
 const chatMessageRef = ref(null)
 let partnerMatchingChat = null // XHR请求引用，用于中断
-
-// 匹配类型中文名
-const matchTypeLabel = (type) => {
-  const map = { friend: '交友', study: '学习', hobby: '兴趣', sports: '运动', game: '游戏', date: '恋爱' }
-  return map[type] || type || ''
-}
 
 // UUID转数字（用于对话记忆ID）
 const uuidToNumber = (uuid) => {
@@ -554,8 +609,9 @@ const handleBatchSend = async () => {
 
   for (const toUserId of ids) {
     try {
-      await sendMatchRequest(toUserId, currentMatchType.value)
+      await sendMatchRequest(toUserId)
       success++
+      recommendList.value = recommendList.value.filter(item => String(item.userProfile?.userId) !== String(toUserId))
     } catch (e) {
       fail++
       errors.push({ userId: toUserId, msg: e.message })
@@ -589,7 +645,7 @@ const onTabChange = (tab) => {
       }
     }
   } else if (tab === 'recommend') loadRecommendations()
-  else if (tab === 'my-partners') loadMyPartners()
+  else if (tab === 'my-partners') { loadMyPartners(); loadFriendGroups() }
   else if (tab === 'received') loadReceived()
   else if (tab === 'sent') loadSent()
 }
@@ -820,7 +876,10 @@ const handleSendRequest = async (toUserId) => {
       cancelButtonText: '取消',
       type: 'info',
     })
-    await sendMatchRequest(toUserId, currentMatchType.value)
+    await sendMatchRequest(toUserId)
+    recommendList.value = recommendList.value.filter(item => String(item.userProfile?.userId) !== String(toUserId))
+    selectedIds.value = selectedIds.value.filter(userId => String(userId) !== String(toUserId))
+    allSelected.value = recommendList.value.length > 0 && selectedIds.value.length === recommendList.value.length
     ElMessage.success('邀请已发送')
   } catch (e) {
     if (e !== 'cancel') {
@@ -838,6 +897,7 @@ const handleAccept = async (requestId) => {
       type: 'info',
     })
     await acceptMatchRequest(requestId)
+    refreshNotifications()
     ElMessage.success('已接受，你们现在是伙伴了')
     loadReceived()
     loadMyPartners()
@@ -857,6 +917,7 @@ const handleReject = async (requestId) => {
       type: 'warning',
     })
     await rejectMatchRequest(requestId)
+    refreshNotifications()
     ElMessage.success('已拒绝')
     loadReceived()
   } catch (e) {
@@ -875,6 +936,7 @@ const handleCancel = async (requestId) => {
       type: 'warning',
     })
     await cancelMatchRequest(requestId)
+    refreshNotifications()
     ElMessage.success('已取消')
     loadSent()
   } catch (e) {
@@ -895,6 +957,7 @@ const handleUnmatch = async (relationId) => {
     await unmatchPartner(relationId)
     ElMessage.success('已解除伙伴关系')
     loadMyPartners()
+    loadFriendGroups()
   } catch (e) {
     if (e !== 'cancel') {
       ElMessage.error(e.message || '操作失败')
@@ -962,12 +1025,12 @@ const sendAiRequest = (message) => {
   })
 
   // 添加机器人占位消息
-  const botMsg = {
+  aiMessages.value.push({
     isUser: false,
     content: '',
     isTyping: true,
-  }
-  aiMessages.value.push(botMsg)
+  })
+  const botMsg = aiMessages.value[aiMessages.value.length - 1]
 
   // 确保记忆ID存在
   if (!aiMemoryId.value) {
@@ -984,46 +1047,24 @@ const sendAiRequest = (message) => {
   partnerMatchingChat = chat
 
   chat.onProgress((newText) => {
-    const msgs = aiMessages.value
-    const lastMsg = msgs[msgs.length - 1]
-    if (lastMsg && !lastMsg.isUser) {
-      // 过滤可能的JSON响应头部
-      if (newText.startsWith('{') && lastMsg.content === '') {
-        try {
-          const jsonData = JSON.parse(newText)
-          if (jsonData.code === 200) {
-            lastMsg.content = jsonData.data || jsonData.message || ''
-          } else {
-            lastMsg.content = jsonData.message || '服务响应异常'
-          }
-          lastMsg.isTyping = false
-          aiSending.value = false
-          return
-        } catch {
-          // 不是JSON，作为正常流式内容
-        }
-      }
-      lastMsg.content += newText
-    }
+    if (partnerMatchingChat !== chat) return
+    botMsg.content += newText
   })
 
   chat.onComplete(() => {
-    const msgs = aiMessages.value
-    const lastMsg = msgs[msgs.length - 1]
-    if (lastMsg && !lastMsg.isUser) {
-      lastMsg.isTyping = false
-    }
+    if (partnerMatchingChat !== chat) return
+    botMsg.isTyping = false
+    if (!botMsg.content.trim()) botMsg.content = 'AI暂未返回内容，请重新提问'
     aiSending.value = false
     partnerMatchingChat = null
+    refreshNotifications()
   })
 
-  chat.onError(() => {
-    const msgs = aiMessages.value
-    const lastMsg = msgs[msgs.length - 1]
-    if (lastMsg && !lastMsg.isUser) {
-      lastMsg.content = '网络连接失败或服务异常，请稍后重试'
-      lastMsg.isTyping = false
-    }
+  chat.onError((error) => {
+    if (partnerMatchingChat !== chat) return
+    const errorMessage = error.message || 'AI匹配服务暂时不可用，请稍后重试'
+    botMsg.content = botMsg.content ? `${botMsg.content}\n\n${errorMessage}` : errorMessage
+    botMsg.isTyping = false
     aiSending.value = false
     partnerMatchingChat = null
   })
@@ -1043,9 +1084,24 @@ const initAiChat = () => {
 onMounted(() => {
   onTabChange(activeTab.value)
 })
+
+onBeforeUnmount(() => {
+  partnerMatchingChat?.abort()
+  partnerMatchingChat = null
+})
 </script>
 
 <style scoped>
+.group-filter-bar { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 16px; margin: 6px 0 24px; padding-bottom: 20px; border-bottom: 1px solid #2b3b54; }
+.group-filters { display: flex; flex-wrap: wrap; gap: 8px; flex: 1; min-width: 0; }
+.group-filters button { padding: 8px 12px; border: 1px solid #334155; border-radius: 8px; background: #1c2b40; color: #a9bad1; font-size: 12px; font-weight: 500; }
+.group-filters button.selected { background: #1b3b53; color: #7dd3fc; border-color: #2d6487; }
+.group-filters button span { padding-left: 5px; font-size: 11px; opacity: .8; }
+.group-filters button:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 2px; }
+.manage-groups-link { padding: 8px 0; white-space: nowrap; font-size: 13px; color: #7dd3fc; }
+.recommendation-label { color: #94a3b8; font-size: 13px; padding: 10px 4px; }
+.group-error { margin-bottom: 18px; color: #f4c790; font-size: 13px; }
+.group-error button { padding: 4px 8px; color: #7dd3fc; background: transparent; font-size: 12px; }
 .composer-hint { margin: 0; padding: 0 24px 12px; color: #94a3b8; font-size: 12px; }
 .composer-hint.is-too-long { color: #fda4af; }
 .card-actions { flex-wrap: wrap; }
@@ -1362,7 +1418,7 @@ onMounted(() => {
   color: #fbbf24;
 }
 
-.match-type-tag {
+.partner-status-tag {
   background: rgba(14, 165, 233, 0.15);
   border-color: rgba(14, 165, 233, 0.3);
   color: #38bdf8;

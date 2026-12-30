@@ -11,6 +11,7 @@ import com.ithuangma.java.ai.langchain4j.mapper.TeamProfileMapper;
 import com.ithuangma.java.ai.langchain4j.mapper.TeamMemberRelationMapper;
 import com.ithuangma.java.ai.langchain4j.mapper.UserProfileMapper;
 import com.ithuangma.java.ai.langchain4j.Service.TeamService;
+import com.ithuangma.java.ai.langchain4j.Service.NotificationService;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.model.embedding.onnx.HuggingFaceTokenizer;
 import dev.langchain4j.store.embedding.filter.MetadataFilterBuilder;
@@ -28,6 +29,9 @@ import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.util.List;
@@ -60,6 +64,12 @@ public class TeamServiceImpl implements TeamService {
     @Autowired
     private MultiDimensionMatcher multiDimensionMatcher;
 
+    @Autowired
+    private NotificationService notificationService;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
     private static final String TEAM_RECOMMENDATION_CACHE_PREFIX = "team:recommendation:user:";
     private static final int CACHE_TTL_MINUTES = 30;
 
@@ -88,6 +98,12 @@ public class TeamServiceImpl implements TeamService {
 
     @Override
     public boolean joinTeam(Long teamId, Long userId) {
+        if (userId == null || userId <= 0) {
+            throw new BusinessException(ErrorCode.NOT_LOGIN);
+        }
+        if (teamId == null || teamId <= 0) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "队伍ID无效");
+        }
         // 第1检（无锁）：快速失败，避免不必要的锁竞争
         if (isMemberOfTeam(teamId, userId)) {
             throw new BusinessException("用户已加入队伍", ErrorCode.PARAMS_ERROR.getCode(), "用户已加入队伍");
@@ -95,40 +111,17 @@ public class TeamServiceImpl implements TeamService {
 
         RLock lock = redissonClient.getLock("team_join_lock:" + teamId + ":" + userId);
         try {
-            boolean acquired = lock.tryLock(5, 10, TimeUnit.SECONDS);
+            boolean acquired = lock.tryLock(5, TimeUnit.SECONDS);
 
             if (acquired) {
-                // 第2检（有锁）：防止第1检与加锁之间被其他线程插入
-                if (isMemberOfTeam(teamId, userId)) {
-                    throw new BusinessException("用户已加入队伍", ErrorCode.PARAMS_ERROR.getCode(), "用户已加入队伍");
-                }
-
-                TeamProfile teamProfile = teamProfileMapper.selectById(teamId);
-                if (teamProfile == null) {
-                    throw new BusinessException("队伍不存在", ErrorCode.PARAMS_ERROR.getCode(), "队伍不存在");
-                }
-
-                if (teamProfile.getAccessLevel() == 0) {
-                    TeamMemberRelation relation = TeamMemberRelation.builder()
-                            .teamId(teamId).userId(userId).role("member").build();
-                    teamMemberRelationMapper.insert(relation);
-                    return true;
-                } else if (teamProfile.getAccessLevel() == 1) {
-                    boolean isMatched = checkCompatibility(teamId, userId);
-                    if (isMatched) {
-                        TeamMemberRelation relation = TeamMemberRelation.builder()
-                                .teamId(teamId).userId(userId).role("member").build();
-                        teamMemberRelationMapper.insert(relation);
-                        return true;
-                    }
-                    throw new BusinessException("用户未匹配成功", ErrorCode.PARAMS_ERROR.getCode(), "用户未匹配成功，综合评分低于0.6");
-                } else {
-                    throw new BusinessException("队伍为私有队伍", ErrorCode.PARAMS_ERROR.getCode(), "队伍为私有队伍，需要邀请才能加入");
-                }
+                TransactionTemplate joinTransaction = new TransactionTemplate(transactionManager);
+                joinTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+                return Boolean.TRUE.equals(joinTransaction.execute(
+                        transactionStatus -> joinTeamInTransaction(teamId, userId)));
             } else {
                 throw new BusinessException("操作过于频繁", ErrorCode.PARAMS_ERROR.getCode(), "操作过于频繁，请稍后再试");
             }
-        } catch (InterruptedException e) {
+        } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             throw new BusinessException("操作被中断", ErrorCode.SYSTEM_ERROR.getCode(), "操作被中断");
         } finally {
@@ -136,6 +129,44 @@ public class TeamServiceImpl implements TeamService {
                 lock.unlock();
             }
         }
+    }
+
+    private boolean joinTeamInTransaction(Long teamId, Long userId) {
+        if (isMemberOfTeam(teamId, userId)) {
+            throw new BusinessException("用户已加入队伍", ErrorCode.PARAMS_ERROR.getCode(), "用户已加入队伍");
+        }
+
+        TeamProfile teamProfile = teamProfileMapper.selectById(teamId);
+        if (teamProfile == null) {
+            throw new BusinessException("队伍不存在", ErrorCode.PARAMS_ERROR.getCode(), "队伍不存在");
+        }
+
+        if (teamProfile.getAccessLevel() == 0) {
+            TeamMemberRelation relation = TeamMemberRelation.builder()
+                    .teamId(teamId).userId(userId).role("member").build();
+            insertMemberAndNotify(teamProfile, relation);
+            return true;
+        } else if (teamProfile.getAccessLevel() == 1) {
+            boolean isMatched = checkCompatibility(teamId, userId);
+            if (isMatched) {
+                TeamMemberRelation relation = TeamMemberRelation.builder()
+                        .teamId(teamId).userId(userId).role("member").build();
+                insertMemberAndNotify(teamProfile, relation);
+                return true;
+            }
+            throw new BusinessException("用户未匹配成功", ErrorCode.PARAMS_ERROR.getCode(), "用户未匹配成功，综合评分低于0.6");
+        } else {
+            throw new BusinessException("队伍为私有队伍", ErrorCode.PARAMS_ERROR.getCode(), "队伍为私有队伍，需要邀请才能加入");
+        }
+    }
+
+    private void insertMemberAndNotify(TeamProfile teamProfile, TeamMemberRelation relation) {
+        if (teamMemberRelationMapper.insert(relation) != 1) {
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "加入队伍失败");
+        }
+        notificationService.createNotification(relation.getUserId(), NotificationService.TEAM_JOINED,
+                "已加入队伍", "你已成功加入队伍" + teamProfile.getName() + "。",
+                "team", relation.getTeamId());
     }
 
     /**

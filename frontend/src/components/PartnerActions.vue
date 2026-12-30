@@ -9,13 +9,10 @@
       </el-dropdown-menu>
     </template>
   </el-dropdown>
+  <FriendGroupSelector v-model="groupVisible" :relation-id="relationId" :username="username" @saved="emit('groups-updated')" />
   <el-dialog v-model="visible" :title="actionTitle" width="min(460px, 92vw)" append-to-body>
     <p class="action-target">操作对象：{{ username }}（ID：{{ userId }}）</p>
     <el-alert :closable="false" type="info" show-icon :title="availabilityNote" />
-    <template v-if="action === 'group'">
-      <label class="field-label" :for="`group-${userId}`">分组名称预览</label>
-      <el-input :id="`group-${userId}`" v-model="groupName" maxlength="20" placeholder="例如：学习伙伴" />
-    </template>
     <template v-if="action === 'report'">
       <label class="field-label" :for="`report-${userId}`">举报原因预览</label>
       <el-select :id="`report-${userId}`" v-model="reason" placeholder="请选择原因" class="reason-select">
@@ -32,20 +29,25 @@
 
 <script setup>
 import { computed, ref } from 'vue'
-defineProps({ userId: { type: [Number, String], required: true }, username: { type: String, default: '伙伴' } })
+import { ElMessage } from 'element-plus'
+import FriendGroupSelector from '@/components/FriendGroupSelector.vue'
+const props = defineProps({ userId: { type: [Number, String], required: true }, username: { type: String, default: '伙伴' }, relationId: { type: [Number, String], default: null } })
+const emit = defineEmits(['groups-updated'])
 const visible = ref(false)
-const action = ref('group')
-const groupName = ref('')
+const groupVisible = ref(false)
+const action = ref('report')
 const reason = ref('')
 const details = ref('')
 const reasons = ['骚扰或不友善行为', '垃圾广告', '虚假资料', '其他']
-const actionTitle = computed(() => ({ group: '加入分组 · 功能预览', report: '举报用户 · 功能预览', block: '拉黑用户 · 功能预览' })[action.value])
-const availabilityNote = computed(() => action.value === 'group'
-  ? '伙伴分组将在阶段 3 开放，当前不会保存或修改分组。'
-  : '举报与屏蔽将在阶段 6 开放，当前不会提交举报或屏蔽用户。')
+const actionTitle = computed(() => ({ report: '举报用户 · 功能预览', block: '拉黑用户 · 功能预览' })[action.value])
+const availabilityNote = '举报与屏蔽将在阶段 6 开放，当前不会提交举报或屏蔽用户。'
 const openAction = (command) => {
+  if (command === 'group') {
+    if (!props.relationId) { ElMessage.info('请先与对方匹配成功，再加入好友分组'); return }
+    groupVisible.value = true
+    return
+  }
   action.value = command
-  groupName.value = ''
   reason.value = ''
   details.value = ''
   visible.value = true

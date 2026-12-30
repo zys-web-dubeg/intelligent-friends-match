@@ -38,7 +38,7 @@ class TeamChatAssistantTest {
 
         ArgumentCaptor<ChatRequest> request = ArgumentCaptor.forClass(ChatRequest.class);
         verify(model).chat(request.capture());
-        assertEquals("qwen-plus", request.getValue().parameters().modelName());
+        assertEquals("configured-team-model", request.getValue().parameters().modelName());
     }
 
     @Test
@@ -116,7 +116,7 @@ class TeamChatAssistantTest {
         TeamChatAssistant assistant = new TeamChatAssistant();
         ReflectionTestUtils.setField(assistant, "mongoTemplate", mongo);
         ReflectionTestUtils.setField(assistant, "chatModel", model);
-        ReflectionTestUtils.setField(assistant, "modelName", "qwen-plus");
+        ReflectionTestUtils.setField(assistant, "modelName", "configured-team-model");
         ReflectionTestUtils.setField(assistant, "userService", mock(UserService.class));
         ReflectionTestUtils.setField(assistant, "teamService", mock(TeamService.class));
         return assistant;

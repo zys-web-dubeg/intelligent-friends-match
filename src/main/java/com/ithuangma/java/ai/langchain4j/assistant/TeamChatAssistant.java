@@ -34,7 +34,7 @@ public class TeamChatAssistant {
     @Qualifier("teamChatModel")
     private ChatLanguageModel chatModel;
 
-    @Value("${team-chat.ai.model-name:qwen-plus}")
+    @Value("${team-chat.ai.model-name:}")
     private String modelName;
 
     @Autowired
@@ -80,9 +80,11 @@ public class TeamChatAssistant {
             }
         }
         prompt.add(UserMessage.from(senderName(userId, facts) + ": " + message));
-        ChatRequest request = ChatRequest.builder().messages(prompt)
-                .parameters(ChatRequestParameters.builder().modelName(modelName).build()).build();
-        return chatModel.chat(request).aiMessage().text();
+        var requestBuilder = ChatRequest.builder().messages(prompt);
+        if (modelName != null && !modelName.isBlank()) {
+            requestBuilder.parameters(ChatRequestParameters.builder().modelName(modelName).build());
+        }
+        return chatModel.chat(requestBuilder.build()).aiMessage().text();
     }
 
     private TeamChatFacts loadTeamFacts(String teamId) {

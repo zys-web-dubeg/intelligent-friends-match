@@ -16,17 +16,17 @@ public interface PartnerMatchingService {
     /**
      * 发送匹配请求
      */
-    PairRelation sendRequest(Long fromUserId, Long toUserId, String matchType, String message);
+    PairRelation sendRequest(Long fromUserId, Long toUserId, String message);
 
     /**
      * 接受匹配请求
      */
-    PairRelation acceptRequest(Long requestId);
+    PairRelation acceptRequest(Long requestId, Long userId);
 
     /**
      * 拒绝匹配请求
      */
-    PairRelation rejectRequest(Long requestId);
+    PairRelation rejectRequest(Long requestId, Long userId);
 
     /**
      * 获取已匹配的伙伴列表

@@ -6,16 +6,20 @@ import dev.langchain4j.model.ollama.OllamaChatModel;
 import dev.langchain4j.model.openai.OpenAiChatModel;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 
 @SpringBootTest
 public class LLMTest {
+    @Value("${langchain4j.open-ai.chat-model.model-name}")
+    private String openAiModelName;
+
     @Test
     public void testGPTDemo() {
         OpenAiChatModel model = OpenAiChatModel.builder()
                 .baseUrl("langchain4j.open-ai.chat-model.")
                 .apiKey("demo")
-                .modelName("gpt-4o-mini")
+                .modelName(openAiModelName)
                 .build();
         String chat = model.chat("你叫什么名字");
         System.out.println(chat);

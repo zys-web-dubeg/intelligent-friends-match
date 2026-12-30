@@ -28,7 +28,7 @@ public class TeamController {
 
     // 加入队伍
     @PostMapping("/{teamId}/join")
-    public Result joinTeam(@PathVariable Long teamId, @RequestParam("userId") Long userId) {
+    public Result joinTeam(@PathVariable Long teamId, @RequestAttribute("userId") Long userId) {
         try {
             boolean success = teamService.joinTeam(teamId, userId);
             if (success) {

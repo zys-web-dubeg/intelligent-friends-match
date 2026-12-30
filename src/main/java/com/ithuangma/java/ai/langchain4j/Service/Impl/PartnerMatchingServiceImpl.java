@@ -1,12 +1,18 @@
 package com.ithuangma.java.ai.langchain4j.Service.Impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
+import com.ithuangma.java.ai.langchain4j.Service.NotificationService;
 import com.ithuangma.java.ai.langchain4j.Service.PartnerMatchingService;
 import com.ithuangma.java.ai.langchain4j.common.ErrorCode;
+import com.ithuangma.java.ai.langchain4j.entity.FriendGroupMember;
 import com.ithuangma.java.ai.langchain4j.entity.PairRelation;
+import com.ithuangma.java.ai.langchain4j.entity.User;
 import com.ithuangma.java.ai.langchain4j.entity.UserProfile;
 import com.ithuangma.java.ai.langchain4j.exception.BusinessException;
+import com.ithuangma.java.ai.langchain4j.mapper.FriendGroupMemberMapper;
 import com.ithuangma.java.ai.langchain4j.mapper.PairRelationMapper;
+import com.ithuangma.java.ai.langchain4j.mapper.UserMapper;
 import com.ithuangma.java.ai.langchain4j.mapper.UserProfileMapper;
 import com.ithuangma.java.ai.langchain4j.matching.MatchResult;
 import com.ithuangma.java.ai.langchain4j.matching.MultiDimensionMatcher;
@@ -30,6 +36,15 @@ public class PartnerMatchingServiceImpl implements PartnerMatchingService {
 
     @Autowired
     private PairRelationMapper pairRelationMapper;
+
+    @Autowired
+    private NotificationService notificationService;
+
+    @Autowired
+    private UserMapper userMapper;
+
+    @Autowired
+    private FriendGroupMemberMapper friendGroupMemberMapper;
 
     @Autowired
     private UserProfileMapper userProfileMapper;
@@ -114,25 +129,54 @@ public class PartnerMatchingServiceImpl implements PartnerMatchingService {
     }
 
     @Override
-    @Transactional
-    public PairRelation sendRequest(Long fromUserId, Long toUserId, String matchType, String message) {
+    @Transactional(rollbackFor = Exception.class)
+    public PairRelation sendRequest(Long fromUserId, Long toUserId, String message) {
+        requireUserId(fromUserId);
+        if (toUserId == null || toUserId <= 0 || (message != null && message.length() > 500)) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "匹配请求参数无效");
+        }
         if (fromUserId.equals(toUserId)) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "不能向自己发送匹配请求");
         }
 
-        // 检查是否已有关系
-        PairRelation existing = findRelationBetween(fromUserId, toUserId, matchType);
+        lockRequestParticipants(fromUserId, toUserId);
+        List<PairRelation> relations = findRelationsBetween(fromUserId, toUserId);
+        if (relations.stream().anyMatch(relation -> "accepted".equals(relation.getStatus()))) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "你们已经是伙伴了，无需重复邀请");
+        }
+        PairRelation pending = relations.stream()
+                .filter(relation -> "pending".equals(relation.getStatus()))
+                .findFirst().orElse(null);
+        if (pending != null) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, fromUserId.equals(pending.getFromUserId())
+                    ? "已发送过匹配请求，请等待对方回应" : "对方已向你发送邀请，请先处理收到的请求");
+        }
+        if (relations.stream().anyMatch(relation -> !"rejected".equals(relation.getStatus())
+                && !"cancelled".equals(relation.getStatus()))) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "当前关系无法重新发送匹配请求");
+        }
+        PairRelation existing = relations.stream()
+                .filter(relation -> fromUserId.equals(relation.getFromUserId()))
+                .findFirst().orElse(relations.isEmpty() ? null : relations.get(0));
         if (existing != null) {
-            if ("accepted".equals(existing.getStatus())) {
-                throw new BusinessException(ErrorCode.PARAMS_ERROR, "你们已经是伙伴了");
+            int updated = pairRelationMapper.update(null, new UpdateWrapper<PairRelation>()
+                    .eq("id", existing.getId())
+                    .eq("status", existing.getStatus())
+                    .eq("from_user_id", existing.getFromUserId())
+                    .eq("to_user_id", existing.getToUserId())
+                    .set("from_user_id", fromUserId)
+                    .set("to_user_id", toUserId)
+                    .set("status", "pending")
+                    .set("message", message));
+            if (updated != 1) {
+                throw new BusinessException(ErrorCode.PARAMS_ERROR, "匹配状态已变化，请刷新后重试");
             }
-            if ("pending".equals(existing.getStatus())) {
-                throw new BusinessException(ErrorCode.PARAMS_ERROR, "已发送过匹配请求，请等待对方回应");
-            }
-            // 之前被拒绝/取消，可以重新发送
+            notificationService.markMatchRequestAsRead(existing.getId(), existing.getToUserId());
+            existing.setFromUserId(fromUserId);
+            existing.setToUserId(toUserId);
             existing.setStatus("pending");
             existing.setMessage(message);
-            pairRelationMapper.updateById(existing);
+            notifyMatchRequest(existing);
             return existing;
         }
 
@@ -140,40 +184,51 @@ public class PartnerMatchingServiceImpl implements PartnerMatchingService {
                 .fromUserId(fromUserId)
                 .toUserId(toUserId)
                 .status("pending")
-                .matchType(matchType)
+                .matchType("friend")
                 .message(message)
                 .build();
-        pairRelationMapper.insert(relation);
+        if (pairRelationMapper.insert(relation) != 1) {
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "匹配请求保存失败");
+        }
+        notifyMatchRequest(relation);
         return relation;
     }
 
     @Override
-    @Transactional
-    public PairRelation acceptRequest(Long requestId) {
-        PairRelation relation = pairRelationMapper.selectById(requestId);
-        if (relation == null) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "请求不存在");
+    @Transactional(rollbackFor = Exception.class)
+    public PairRelation acceptRequest(Long requestId, Long userId) {
+        PairRelation relation = requireRelation(requestId, userId);
+        if (!userId.equals(relation.getToUserId())) {
+            throw new BusinessException(ErrorCode.NO_AUTH, "只能接受发给自己的匹配请求");
         }
-        if (!"pending".equals(relation.getStatus())) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "请求已处理");
+        if (findRelationsBetween(relation.getFromUserId(), relation.getToUserId()).stream()
+                .anyMatch(existing -> !existing.getId().equals(requestId)
+                        && ("accepted".equals(existing.getStatus()) || "blocked".equals(existing.getStatus())))) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "双方已存在伙伴关系或受限关系，无法重复接受邀请");
         }
-        relation.setStatus("accepted");
-        pairRelationMapper.updateById(relation);
+        changeStatus(relation, "pending", "accepted");
+        notificationService.markMatchRequestAsRead(requestId, relation.getToUserId());
+        notificationService.createNotification(relation.getFromUserId(), NotificationService.MATCH_ACCEPTED,
+                "匹配请求已接受", getDisplayName(relation.getToUserId()) + "接受了你的匹配请求，你们已成为伙伴。",
+                "partner", relation.getToUserId());
+        notificationService.createNotification(relation.getToUserId(), NotificationService.PARTNER_CREATED,
+                "新伙伴已建立", "你与" + getDisplayName(relation.getFromUserId()) + "已成为伙伴。",
+                "partner", relation.getFromUserId());
         return relation;
     }
 
     @Override
-    @Transactional
-    public PairRelation rejectRequest(Long requestId) {
-        PairRelation relation = pairRelationMapper.selectById(requestId);
-        if (relation == null) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "请求不存在");
+    @Transactional(rollbackFor = Exception.class)
+    public PairRelation rejectRequest(Long requestId, Long userId) {
+        PairRelation relation = requireRelation(requestId, userId);
+        if (!userId.equals(relation.getToUserId())) {
+            throw new BusinessException(ErrorCode.NO_AUTH, "只能拒绝发给自己的匹配请求");
         }
-        if (!"pending".equals(relation.getStatus())) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "请求已处理");
-        }
-        relation.setStatus("rejected");
-        pairRelationMapper.updateById(relation);
+        changeStatus(relation, "pending", "rejected");
+        notificationService.markMatchRequestAsRead(requestId, relation.getToUserId());
+        notificationService.createNotification(relation.getFromUserId(), NotificationService.MATCH_REJECTED,
+                "匹配请求已拒绝", getDisplayName(relation.getToUserId()) + "拒绝了你的匹配请求。",
+                "partner", relation.getToUserId());
         return relation;
     }
 
@@ -210,38 +265,108 @@ public class PartnerMatchingServiceImpl implements PartnerMatchingService {
     }
 
     @Override
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public void cancelRequest(Long requestId, Long userId) {
-        PairRelation relation = pairRelationMapper.selectById(requestId);
-        if (relation == null) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "请求不存在");
+        PairRelation relation = requireRelation(requestId, userId);
+        if (!userId.equals(relation.getFromUserId())) {
+            throw new BusinessException(ErrorCode.NO_AUTH, "只能取消自己发出的请求");
         }
-        if (!relation.getFromUserId().equals(userId)) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "只能取消自己发出的请求");
-        }
-        if (!"pending".equals(relation.getStatus())) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "请求已处理，无法取消");
-        }
-        relation.setStatus("cancelled");
-        pairRelationMapper.updateById(relation);
+        changeStatus(relation, "pending", "cancelled");
+        notificationService.markMatchRequestAsRead(requestId, relation.getToUserId());
+        notificationService.createNotification(relation.getToUserId(), NotificationService.MATCH_CANCELLED,
+                "匹配请求已取消", getDisplayName(relation.getFromUserId()) + "取消了发给你的匹配请求。",
+                "partner", relation.getFromUserId());
     }
 
     @Override
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public void unmatch(Long relationId, Long userId) {
+        PairRelation relation = requireRelation(relationId, userId);
+        boolean isParticipant = userId.equals(relation.getFromUserId()) || userId.equals(relation.getToUserId());
+        if (!isParticipant) {
+            throw new BusinessException(ErrorCode.NO_AUTH, "无权操作此匹配");
+        }
+        changeStatus(relation, "accepted", "cancelled");
+        friendGroupMemberMapper.delete(new QueryWrapper<FriendGroupMember>().eq("relation_id", relationId));
+        Long partnerUserId = userId.equals(relation.getFromUserId()) ? relation.getToUserId() : relation.getFromUserId();
+        notificationService.createNotification(partnerUserId, NotificationService.PARTNER_REMOVED,
+                "伙伴关系已解除", getDisplayName(userId) + "已与你解除伙伴关系。",
+                "partner", userId);
+    }
+
+    private void requireUserId(Long userId) {
+        if (userId == null || userId <= 0) {
+            throw new BusinessException(ErrorCode.NOT_LOGIN);
+        }
+    }
+
+    private PairRelation requireRelation(Long relationId, Long userId) {
+        requireUserId(userId);
+        if (relationId == null || relationId <= 0) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "匹配关系ID无效");
+        }
         PairRelation relation = pairRelationMapper.selectById(relationId);
         if (relation == null) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "匹配关系不存在");
         }
-        boolean isParticipant = relation.getFromUserId().equals(userId) || relation.getToUserId().equals(userId);
-        if (!isParticipant) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "无权操作此匹配");
+        if (!userId.equals(relation.getFromUserId()) && !userId.equals(relation.getToUserId())) {
+            throw new BusinessException(ErrorCode.NO_AUTH, "无权操作此匹配");
         }
-        if (!"accepted".equals(relation.getStatus())) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "当前状态无法解除匹配");
+        lockRequestParticipants(relation.getFromUserId(), relation.getToUserId());
+        relation = pairRelationMapper.selectOne(new QueryWrapper<PairRelation>()
+                .eq("id", relationId)
+                .last("FOR UPDATE"));
+        if (relation == null) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "匹配关系不存在");
         }
-        relation.setStatus("cancelled");
-        pairRelationMapper.updateById(relation);
+        if (!userId.equals(relation.getFromUserId()) && !userId.equals(relation.getToUserId())) {
+            throw new BusinessException(ErrorCode.NO_AUTH, "无权操作此匹配");
+        }
+        return relation;
+    }
+
+    private void changeStatus(PairRelation relation, String expectedStatus, String newStatus) {
+        if (!expectedStatus.equals(relation.getStatus())) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "匹配状态已变化，请刷新后重试");
+        }
+        int updated = pairRelationMapper.update(null, new UpdateWrapper<PairRelation>()
+                .eq("id", relation.getId())
+                .eq("status", expectedStatus)
+                .eq("from_user_id", relation.getFromUserId())
+                .eq("to_user_id", relation.getToUserId())
+                .set("status", newStatus));
+        if (updated != 1) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "匹配状态已变化，请刷新后重试");
+        }
+        relation.setStatus(newStatus);
+    }
+
+    private void lockRequestParticipants(Long fromUserId, Long toUserId) {
+        Long firstUserId = Math.min(fromUserId, toUserId);
+        Long secondUserId = Math.max(fromUserId, toUserId);
+        for (Long participantId : List.of(firstUserId, secondUserId)) {
+            User participant = userMapper.selectOne(new QueryWrapper<User>()
+                    .select("id")
+                    .eq("id", participantId)
+                    .last("FOR UPDATE"));
+            if (participant == null) {
+                throw new BusinessException(ErrorCode.PARAMS_ERROR, "匹配用户不存在");
+            }
+        }
+    }
+
+    private void notifyMatchRequest(PairRelation relation) {
+        notificationService.createNotification(relation.getToUserId(), NotificationService.MATCH_REQUEST,
+                "收到匹配请求", getDisplayName(relation.getFromUserId()) + "向你发送了匹配请求。",
+                "match_request", relation.getId());
+    }
+
+    private String getDisplayName(Long userId) {
+        User user = userMapper.selectOne(new QueryWrapper<User>()
+                .select("id", "username")
+                .eq("id", userId));
+        return user == null || user.getUsername() == null || user.getUsername().isBlank()
+                ? "用户" : user.getUsername();
     }
 
     // ==================== 内部方法 ====================
@@ -252,6 +377,7 @@ public class PartnerMatchingServiceImpl implements PartnerMatchingService {
     private Set<Long> getRelatedUserIds(Long userId) {
         List<PairRelation> relations = pairRelationMapper.selectList(
                 new QueryWrapper<PairRelation>()
+                        .in("status", List.of("pending", "accepted", "blocked"))
                         .and(w -> w.eq("from_user_id", userId).or().eq("to_user_id", userId)));
 
         Set<Long> excluded = new HashSet<>();
@@ -268,22 +394,13 @@ public class PartnerMatchingServiceImpl implements PartnerMatchingService {
     /**
      * 查找两个用户之间是否已存在匹配关系
      */
-    private PairRelation findRelationBetween(Long userId1, Long userId2, String matchType) {
-        // 检查 A->B 方向
-        List<PairRelation> list = pairRelationMapper.selectList(
+    private List<PairRelation> findRelationsBetween(Long firstUserId, Long secondUserId) {
+        return pairRelationMapper.selectList(
                 new QueryWrapper<PairRelation>()
-                        .eq("from_user_id", userId1)
-                        .eq("to_user_id", userId2)
-                        .eq("match_type", matchType));
-        if (!list.isEmpty()) return list.get(0);
-
-        // 检查 B->A 方向
-        list = pairRelationMapper.selectList(
-                new QueryWrapper<PairRelation>()
-                        .eq("from_user_id", userId2)
-                        .eq("to_user_id", userId1)
-                        .eq("match_type", matchType));
-        return list.isEmpty() ? null : list.get(0);
+                        .and(direction -> direction.eq("from_user_id", firstUserId).eq("to_user_id", secondUserId)
+                                .or().eq("from_user_id", secondUserId).eq("to_user_id", firstUserId))
+                        .orderByDesc("id")
+                        .last("FOR UPDATE"));
     }
 
     /**

@@ -31,7 +31,7 @@ apiClient.interceptors.response.use(
     const data = response.data
     // 检查业务 code，非200 视为错误
     if (data && data.code !== undefined && data.code !== 200) {
-      const err = new Error(data.message || '请求失败')
+      const err = new Error(data.description || data.message || '请求失败')
       err.response = { data, status: response.status }
       err.code = data.code
       return Promise.reject(err)

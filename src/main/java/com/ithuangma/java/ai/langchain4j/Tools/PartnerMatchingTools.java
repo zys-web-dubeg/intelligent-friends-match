@@ -6,8 +6,10 @@ import com.ithuangma.java.ai.langchain4j.Service.UserProfileService;
 import com.ithuangma.java.ai.langchain4j.entity.PairRelation;
 import com.ithuangma.java.ai.langchain4j.entity.TeamProfile;
 import com.ithuangma.java.ai.langchain4j.entity.UserProfile;
+import com.ithuangma.java.ai.langchain4j.util.PartnerConversationIdentity;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
+import dev.langchain4j.agent.tool.ToolMemoryId;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -38,15 +40,15 @@ public class PartnerMatchingTools {
      * 根据用户画像和匹配类型，推荐最合适的伙伴候选人
      */
     @Tool(name = "查找推荐伙伴", value = "根据用户的画像信息，查找并推荐最合适的伙伴候选人。" +
-            "matchType参数可选值：friend(找朋友)、study(找学习伙伴)、work(找工作伙伴)、love(找恋爱对象)。" +
+            "matchType仅表示推荐方向，可选值：friend(交友)、study(学习)、hobby(兴趣)、sports(运动)、game(游戏)、date(恋爱)。" +
             "返回推荐列表，包含每位候选人的画像信息和匹配评分。")
     public String recommendPartners(
-            @P(value = "当前用户的ID") Long userId,
-            @P(value = "匹配类型，可选值：friend、study、work、love") String matchType,
+            @ToolMemoryId String memoryId,
+            @P(value = "推荐方向，可选值：friend、study、hobby、sports、game、date；未指定时使用friend") String matchType,
             @P(value = "返回推荐结果的最大数量，默认5") int limit) {
         try {
             List<PartnerMatchingService.PartnerCandidate> candidates =
-                    partnerMatchingService.findPotentialPartners(userId, matchType, limit);
+                    partnerMatchingService.findPotentialPartners(PartnerConversationIdentity.userId(memoryId), matchType, limit);
 
             if (candidates.isEmpty()) {
                 return "暂时没有找到合适的伙伴推荐，可能是因为你的画像信息还不够完善，" +
@@ -100,10 +102,10 @@ public class PartnerMatchingTools {
     @Tool(name = "查找相似用户", value = "根据用户的画像信息，查找与该用户兴趣、性格等方面最相似的其他用户。" +
             "返回相似用户列表，包含他们的画像信息。")
     public String findSimilarUsers(
-            @P(value = "当前用户的ID") Long userId,
+            @ToolMemoryId String memoryId,
             @P(value = "返回结果的最大数量，默认5") int limit) {
         try {
-            List<UserProfile> similarUsers = userProfileService.findSimilarUsers(userId, limit);
+            List<UserProfile> similarUsers = userProfileService.findSimilarUsers(PartnerConversationIdentity.userId(memoryId), limit);
 
             if (similarUsers.isEmpty()) {
                 return "暂时没有找到与你相似的用户，建议先完善你的个人画像信息。";
@@ -144,19 +146,16 @@ public class PartnerMatchingTools {
      * 发送匹配请求
      */
     @Tool(name = "发送匹配请求", value = "向指定用户发送匹配请求，建立伙伴关系。" +
-            "需要提供目标用户的ID、匹配类型和留言消息。" +
-            "matchType可选值：friend、study、work、love。" +
+            "提供目标用户ID和留言即可，无需选择关系类型。每两人只建立一份伙伴关系，已有伙伴或待处理邀请不能重复添加。" +
             "发送前请先确认用户确实想与目标用户建立匹配。")
     public String sendMatchRequest(
-            @P(value = "发送请求的用户ID（当前用户）") Long fromUserId,
+            @ToolMemoryId String memoryId,
             @P(value = "目标用户的ID") Long toUserId,
-            @P(value = "匹配类型，可选值：friend、study、work、love") String matchType,
             @P(value = "附带的留言消息，用于向对方介绍自己") String message) {
         try {
-            PairRelation relation = partnerMatchingService.sendRequest(fromUserId, toUserId, matchType, message);
+            PairRelation relation = partnerMatchingService.sendRequest(PartnerConversationIdentity.userId(memoryId), toUserId, message);
             return "匹配请求已成功发送！请求ID：" + relation.getId() +
-                    "\n匹配类型：" + matchType +
-                    "\n留言：" + message +
+                    "\n留言：" + (message == null ? "" : message) +
                     "\n对方尚未回应，请耐心等待。你也可以随时查看你的匹配请求状态。";
         } catch (Exception e) {
             return "发送匹配请求失败：" + e.getMessage();
@@ -167,10 +166,10 @@ public class PartnerMatchingTools {
      * 查看已匹配的伙伴列表
      */
     @Tool(name = "查看已匹配伙伴", value = "查看当前用户已经成功匹配的所有伙伴列表。" +
-            "返回每位伙伴的ID、匹配类型和留言信息。")
-    public String getMyMatches(@P(value = "当前用户的ID") Long userId) {
+            "返回每位伙伴的ID和留言信息。伙伴的用途分类通过个人好友分组管理。")
+    public String getMyMatches(@ToolMemoryId String memoryId) {
         try {
-            List<PartnerMatchingService.MatchedPartner> matches = partnerMatchingService.getMyMatches(userId);
+            List<PartnerMatchingService.MatchedPartner> matches = partnerMatchingService.getMyMatches(PartnerConversationIdentity.userId(memoryId));
 
             if (matches.isEmpty()) {
                 return "你目前还没有已匹配的伙伴。你可以让我帮你推荐一些合适的伙伴，然后发送匹配请求。";
@@ -182,7 +181,6 @@ public class PartnerMatchingTools {
             for (PartnerMatchingService.MatchedPartner match : matches) {
                 sb.append("  关系ID：").append(match.getRelationId()).append("\n");
                 sb.append("  伙伴用户ID：").append(match.getPartnerUserId()).append("\n");
-                sb.append("  匹配类型：").append(match.getMatchType()).append("\n");
                 if (match.getMessage() != null) {
                     sb.append("  留言：").append(match.getMessage()).append("\n");
                 }
@@ -200,9 +198,9 @@ public class PartnerMatchingTools {
      */
     @Tool(name = "查看待处理请求", value = "查看别人发给当前用户的、尚未处理的匹配请求。" +
             "用户可以选择接受或拒绝这些请求。")
-    public String getPendingRequests(@P(value = "当前用户的ID") Long userId) {
+    public String getPendingRequests(@ToolMemoryId String memoryId) {
         try {
-            List<PairRelation> requests = partnerMatchingService.getPendingRequests(userId);
+            List<PairRelation> requests = partnerMatchingService.getPendingRequests(PartnerConversationIdentity.userId(memoryId));
 
             if (requests.isEmpty()) {
                 return "你目前没有待处理的匹配请求。";
@@ -214,7 +212,6 @@ public class PartnerMatchingTools {
             for (PairRelation request : requests) {
                 sb.append("  请求ID：").append(request.getId()).append("\n");
                 sb.append("  发送者用户ID：").append(request.getFromUserId()).append("\n");
-                sb.append("  匹配类型：").append(request.getMatchType()).append("\n");
                 if (request.getMessage() != null) {
                     sb.append("  留言：").append(request.getMessage()).append("\n");
                 }
@@ -233,11 +230,12 @@ public class PartnerMatchingTools {
      */
     @Tool(name = "接受匹配请求", value = "接受别人发来的匹配请求，建立伙伴关系。" +
             "接受后双方即成为匹配伙伴。")
-    public String acceptMatchRequest(@P(value = "要接受的匹配请求ID") Long requestId) {
+    public String acceptMatchRequest(@ToolMemoryId String memoryId,
+                                     @P(value = "要接受的匹配请求ID") Long requestId) {
         try {
-            PairRelation relation = partnerMatchingService.acceptRequest(requestId);
+            PairRelation relation = partnerMatchingService.acceptRequest(requestId, PartnerConversationIdentity.userId(memoryId));
             return "已成功接受匹配请求！你现在和用户" + relation.getFromUserId() +
-                    "已成为" + relation.getMatchType() + "类型的伙伴。";
+                    "已成为伙伴，可以通过好友分组整理这位伙伴。";
         } catch (Exception e) {
             return "接受匹配请求失败：" + e.getMessage();
         }
@@ -246,10 +244,11 @@ public class PartnerMatchingTools {
     /**
      * 拒绝匹配请求
      */
-    @Tool(name = "拒绝匹配请求", value = "拒绝别人发来的匹配请求。拒绝后对方不会再收到此请求的通知。")
-    public String rejectMatchRequest(@P(value = "要拒绝的匹配请求ID") Long requestId) {
+    @Tool(name = "拒绝匹配请求", value = "拒绝别人发来的匹配请求，系统会通知发送者处理结果。")
+    public String rejectMatchRequest(@ToolMemoryId String memoryId,
+                                     @P(value = "要拒绝的匹配请求ID") Long requestId) {
         try {
-            PairRelation relation = partnerMatchingService.rejectRequest(requestId);
+            PairRelation relation = partnerMatchingService.rejectRequest(requestId, PartnerConversationIdentity.userId(memoryId));
             return "已拒绝来自用户" + relation.getFromUserId() + "的匹配请求。";
         } catch (Exception e) {
             return "拒绝匹配请求失败：" + e.getMessage();
@@ -304,10 +303,10 @@ public class PartnerMatchingTools {
     @Tool(name = "更新用户标签", value = "更新用户的个人标签，标签可以帮助系统更精准地推荐伙伴和队伍。" +
             "标签格式建议用逗号分隔，例如：编程,AI,阅读,系统设计")
     public String updateUserTags(
-            @P(value = "用户ID") Long userId,
+            @ToolMemoryId String memoryId,
             @P(value = "新的标签内容，建议用逗号分隔") String tags) {
         try {
-            UserProfile profile = userProfileService.updateUserTags(userId, tags);
+            UserProfile profile = userProfileService.updateUserTags(PartnerConversationIdentity.userId(memoryId), tags);
             return "用户标签已更新为：" + tags + "\n系统会根据新标签重新为你推荐更合适的伙伴和队伍。";
         } catch (Exception e) {
             return "更新用户标签时出现异常：" + e.getMessage();
@@ -321,9 +320,9 @@ public class PartnerMatchingTools {
      */
     @Tool(name = "推荐适合队伍", value = "根据用户的画像信息，推荐最适合该用户加入的队伍。" +
             "返回推荐队伍列表，包含队伍名称和匹配评分。")
-    public String recommendTeams(@P(value = "当前用户的ID") Long userId) {
+    public String recommendTeams(@ToolMemoryId String memoryId) {
         try {
-            List<TeamProfile> matchedTeams = teamService.matchTeamsForUser(userId);
+            List<TeamProfile> matchedTeams = teamService.matchTeamsForUser(PartnerConversationIdentity.userId(memoryId));
 
             if (matchedTeams.isEmpty()) {
                 return "暂时没有找到适合你的队伍推荐，可能是因为你的画像信息还不够完善，" +
@@ -366,9 +365,9 @@ public class PartnerMatchingTools {
             "加入前请确认用户确实想加入该队伍。")
     public String joinTeam(
             @P(value = "要加入的队伍ID") Long teamId,
-            @P(value = "当前用户的ID") Long userId) {
+            @ToolMemoryId String memoryId) {
         try {
-            boolean success = teamService.joinTeam(teamId, userId);
+            boolean success = teamService.joinTeam(teamId, PartnerConversationIdentity.userId(memoryId));
             if (success) {
                 TeamProfile team = teamService.getTeamById(teamId);
                 return "已成功加入队伍「" + (team != null ? team.getName() : teamId) + "」！\n" +
@@ -385,9 +384,9 @@ public class PartnerMatchingTools {
      * 查看我的队伍
      */
     @Tool(name = "查看我的队伍", value = "查看当前用户已加入的所有队伍列表。")
-    public String getMyTeams(@P(value = "当前用户的ID") Long userId) {
+    public String getMyTeams(@ToolMemoryId String memoryId) {
         try {
-            List<TeamProfile> teams = teamService.getUserTeams(userId);
+            List<TeamProfile> teams = teamService.getUserTeams(PartnerConversationIdentity.userId(memoryId));
 
             if (teams.isEmpty()) {
                 return "你目前还没有加入任何队伍。我可以帮你推荐一些适合你的队伍，或者你也可以创建一个新队伍。";
