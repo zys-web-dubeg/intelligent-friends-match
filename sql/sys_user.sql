@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS `sys_user` (
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     `online_status` VARCHAR(20) NOT NULL DEFAULT 'offline' COMMENT '用户在线状态',
-    `last_active_time` DATETIME DEFAULT NULL COMMENT '最后活跃时间',
+    `last_active_time` DATETIME DEFAULT NULL COMMENT '最后活跃的时间',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_username` (`username`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用户表';
