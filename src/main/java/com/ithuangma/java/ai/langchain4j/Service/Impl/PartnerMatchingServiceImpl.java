@@ -159,15 +159,21 @@ public class PartnerMatchingServiceImpl implements PartnerMatchingService {
                 .filter(relation -> fromUserId.equals(relation.getFromUserId()))
                 .findFirst().orElse(relations.isEmpty() ? null : relations.get(0));
         if (existing != null) {
+            Long requestVersion = existing.getRequestVersion();
+            if (requestVersion == null || requestVersion <= 0 || requestVersion == Long.MAX_VALUE) {
+                throw new BusinessException(ErrorCode.PARAMS_ERROR, "匹配请求版本无效，请刷新后重试");
+            }
             int updated = pairRelationMapper.update(null, new UpdateWrapper<PairRelation>()
                     .eq("id", existing.getId())
                     .eq("status", existing.getStatus())
                     .eq("from_user_id", existing.getFromUserId())
                     .eq("to_user_id", existing.getToUserId())
+                    .eq("request_version", requestVersion)
                     .set("from_user_id", fromUserId)
                     .set("to_user_id", toUserId)
                     .set("status", "pending")
-                    .set("message", message));
+                    .set("message", message)
+                    .setSql("request_version = request_version + 1"));
             if (updated != 1) {
                 throw new BusinessException(ErrorCode.PARAMS_ERROR, "匹配状态已变化，请刷新后重试");
             }
@@ -176,6 +182,7 @@ public class PartnerMatchingServiceImpl implements PartnerMatchingService {
             existing.setToUserId(toUserId);
             existing.setStatus("pending");
             existing.setMessage(message);
+            existing.setRequestVersion(requestVersion + 1);
             notifyMatchRequest(existing);
             return existing;
         }
@@ -186,6 +193,7 @@ public class PartnerMatchingServiceImpl implements PartnerMatchingService {
                 .status("pending")
                 .matchType("friend")
                 .message(message)
+                .requestVersion(1L)
                 .build();
         if (pairRelationMapper.insert(relation) != 1) {
             throw new BusinessException(ErrorCode.SYSTEM_ERROR, "匹配请求保存失败");
@@ -195,19 +203,51 @@ public class PartnerMatchingServiceImpl implements PartnerMatchingService {
     }
 
     @Override
+    public PairRelation getPendingRequestForConfirmation(Long requestId, Long userId) {
+        requireUserId(userId);
+        if (requestId == null || requestId <= 0) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "匹配关系ID无效");
+        }
+        PairRelation relation = pairRelationMapper.selectById(requestId);
+        if (relation == null) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "匹配关系不存在");
+        }
+        requirePendingReceiver(relation, userId);
+        if (relation.getRequestVersion() == null || relation.getRequestVersion() <= 0) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "匹配请求版本无效，请刷新后重试");
+        }
+        return relation;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public PairRelation decideRequest(Long requestId, Long userId, Long expectedVersion, boolean accept) {
+        PairRelation relation = requireRelation(requestId, userId);
+        requirePendingReceiver(relation, userId);
+        if (expectedVersion == null || expectedVersion <= 0
+                || !expectedVersion.equals(relation.getRequestVersion())) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "匹配请求已更新，请刷新后重新确认");
+        }
+        return accept ? acceptLockedRequest(relation, userId) : rejectLockedRequest(relation, userId);
+    }
+
+    @Override
     @Transactional(rollbackFor = Exception.class)
     public PairRelation acceptRequest(Long requestId, Long userId) {
-        PairRelation relation = requireRelation(requestId, userId);
+        return acceptLockedRequest(requireRelation(requestId, userId), userId);
+    }
+
+    private PairRelation acceptLockedRequest(PairRelation relation, Long userId) {
         if (!userId.equals(relation.getToUserId())) {
             throw new BusinessException(ErrorCode.NO_AUTH, "只能接受发给自己的匹配请求");
         }
         if (findRelationsBetween(relation.getFromUserId(), relation.getToUserId()).stream()
-                .anyMatch(existing -> !existing.getId().equals(requestId)
+                .anyMatch(existing -> !existing.getId().equals(relation.getId())
                         && ("accepted".equals(existing.getStatus()) || "blocked".equals(existing.getStatus())))) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "双方已存在伙伴关系或受限关系，无法重复接受邀请");
         }
         changeStatus(relation, "pending", "accepted");
-        notificationService.markMatchRequestAsRead(requestId, relation.getToUserId());
+        notificationService.markMatchRequestAsRead(relation.getId(), relation.getToUserId());
         notificationService.createNotification(relation.getFromUserId(), NotificationService.MATCH_ACCEPTED,
                 "匹配请求已接受", getDisplayName(relation.getToUserId()) + "接受了你的匹配请求，你们已成为伙伴。",
                 "partner", relation.getToUserId());
@@ -220,12 +260,15 @@ public class PartnerMatchingServiceImpl implements PartnerMatchingService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public PairRelation rejectRequest(Long requestId, Long userId) {
-        PairRelation relation = requireRelation(requestId, userId);
+        return rejectLockedRequest(requireRelation(requestId, userId), userId);
+    }
+
+    private PairRelation rejectLockedRequest(PairRelation relation, Long userId) {
         if (!userId.equals(relation.getToUserId())) {
             throw new BusinessException(ErrorCode.NO_AUTH, "只能拒绝发给自己的匹配请求");
         }
         changeStatus(relation, "pending", "rejected");
-        notificationService.markMatchRequestAsRead(requestId, relation.getToUserId());
+        notificationService.markMatchRequestAsRead(relation.getId(), relation.getToUserId());
         notificationService.createNotification(relation.getFromUserId(), NotificationService.MATCH_REJECTED,
                 "匹配请求已拒绝", getDisplayName(relation.getToUserId()) + "拒绝了你的匹配请求。",
                 "partner", relation.getToUserId());
@@ -300,6 +343,15 @@ public class PartnerMatchingServiceImpl implements PartnerMatchingService {
         }
     }
 
+    private void requirePendingReceiver(PairRelation relation, Long userId) {
+        if (!userId.equals(relation.getToUserId())) {
+            throw new BusinessException(ErrorCode.NO_AUTH, "只能处理发给自己的匹配请求");
+        }
+        if (!"pending".equals(relation.getStatus())) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "匹配状态已变化，请刷新后重试");
+        }
+    }
+
     private PairRelation requireRelation(Long relationId, Long userId) {
         requireUserId(userId);
         if (relationId == null || relationId <= 0) {
@@ -334,6 +386,7 @@ public class PartnerMatchingServiceImpl implements PartnerMatchingService {
                 .eq("status", expectedStatus)
                 .eq("from_user_id", relation.getFromUserId())
                 .eq("to_user_id", relation.getToUserId())
+                .eq("request_version", relation.getRequestVersion())
                 .set("status", newStatus));
         if (updated != 1) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "匹配状态已变化，请刷新后重试");

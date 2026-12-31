@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS `pair_relation` (
     `status` VARCHAR(20) NOT NULL DEFAULT 'pending' COMMENT '状态: pending-待接受, accepted-已匹配, rejected-已拒绝, blocked-已屏蔽',
     `match_type` VARCHAR(20) NOT NULL COMMENT '匹配类型: study-学习, hobby-兴趣, sports-运动, game-游戏, friend-交友, date-恋爱',
     `message` VARCHAR(500) DEFAULT NULL COMMENT '匹配请求附言',
+    `request_version` BIGINT NOT NULL DEFAULT 1 COMMENT '匹配请求轮次，重新发送时递增',
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     PRIMARY KEY (`id`),

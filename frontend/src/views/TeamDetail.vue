@@ -110,6 +110,37 @@
             <el-tab-pane label="团队活动" name="activities" lazy>
               <TeamActivityList :team-id="teamId" :current-user-id="user?.id" :members="members" :can-manage="canManage" />
             </el-tab-pane>
+            <el-tab-pane label="AI协作助手" name="ai-assist" lazy>
+              <div class="team-ai-panel">
+                <p class="team-ai-notice">AI 内容仅供参考，只在弹窗中预览和复制，不会自动发送群聊，也不会创建任务。生成失败不影响聊天。</p>
+                <section class="team-ai-tool" aria-labelledby="team-ai-summary-title">
+                  <h4 id="team-ai-summary-title">总结最近聊天</h4>
+                  <p>仅读取队伍最近50条聊天记录（不足50条则使用现有记录），生成讨论摘要；不会修改聊天记录，也不代表完整历史。</p>
+                  <el-button class="detail-action" :disabled="!teamAiAvailable" @click="openChatSummary">
+                    总结最近聊天
+                  </el-button>
+                </section>
+                <section class="team-ai-tool" aria-labelledby="team-ai-plan-title">
+                  <h4 id="team-ai-plan-title">生成团队计划</h4>
+                  <p id="team-ai-plan-hint">填写本次协作目标，点击按钮后再生成可供讨论的计划草案。</p>
+                  <label class="team-ai-goal-label" for="team-ai-goal">计划目标（最多500字）</label>
+                  <el-input
+                    id="team-ai-goal"
+                    v-model="teamPlanGoal"
+                    class="team-ai-goal"
+                    type="textarea"
+                    :rows="4"
+                    :maxlength="500"
+                    show-word-limit
+                    aria-describedby="team-ai-plan-hint"
+                    placeholder="例如：两周内完成项目原型，明确分工、里程碑和风险"
+                  />
+                  <el-button class="detail-action" :disabled="!teamAiAvailable || !teamPlanGoal.trim() || teamPlanGoal.length > 500" @click="openTeamPlan">
+                    生成团队计划
+                  </el-button>
+                </section>
+              </div>
+            </el-tab-pane>
           </el-tabs>
           <div v-else class="section-notice">
             <p>加入队伍后，即可查看公告、协作任务和报名活动。</p>
@@ -207,11 +238,17 @@
         </div>
       </el-col>
     </el-row>
+    <AiAssistDialog
+      v-if="teamAiAvailable"
+      v-model="teamAiVisible"
+      :title="teamAiTitle"
+      :generate="teamAiGenerate"
+    />
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { getTeamMembers } from '@/api/teamService'
 import wsService from '@/api/websocket'
@@ -227,6 +264,8 @@ import OnlineStatus from '@/components/OnlineStatus.vue'
 import TeamAnnouncement from '@/components/TeamAnnouncement.vue'
 import TeamTaskList from '@/components/TeamTaskList.vue'
 import TeamActivityList from '@/components/TeamActivityList.vue'
+import AiAssistDialog from '@/components/AiAssistDialog.vue'
+import { summarizeTeamChat, generateTeamPlan } from '@/api/aiAssistService'
 import { useUserPresence } from '@/composables/useUserPresence'
 import { useEmojiInput, MAX_MESSAGE_LENGTH, messageLength, isMessageTooLong } from '@/composables/useEmojiInput'
 
@@ -253,6 +292,35 @@ const memberLastActive = userId => {
   return Number.isNaN(date.getTime()) ? '暂无记录' : date.toLocaleString('zh-CN', { hour12: false })
 }
 let disposed = false
+const teamAiAvailable = computed(() => !!currentMember.value && !membersLoading.value && !membersError.value)
+const teamAiVisible = ref(false)
+const teamAiTitle = ref('')
+const teamAiGenerate = ref(signal => summarizeTeamChat(teamId, signal))
+const teamPlanGoal = ref('')
+
+const openChatSummary = () => {
+  if (disposed || !teamAiAvailable.value) return
+  teamAiTitle.value = '最近50条聊天总结（只读）'
+  teamAiGenerate.value = signal => summarizeTeamChat(teamId, signal)
+  teamAiVisible.value = true
+}
+
+const openTeamPlan = () => {
+  if (disposed || !teamAiAvailable.value) return
+  const goal = teamPlanGoal.value.trim()
+  if (!goal || goal.length > 500) {
+    ElMessage.warning('请填写1至500字的计划目标')
+    return
+  }
+  teamAiTitle.value = '团队计划草案（只读）'
+  teamAiGenerate.value = signal => generateTeamPlan(teamId, goal, signal)
+  teamAiVisible.value = true
+}
+
+watch(teamAiAvailable, available => {
+  if (!available) teamAiVisible.value = false
+})
+
 const visibleMembers = computed(() => [
   {
     id: 'ai_assistant',
@@ -740,6 +808,60 @@ onUnmounted(() => {
 
 .collaboration-tabs :deep(.el-tabs__nav-wrap::after) {
   background: #334155;
+}
+
+.team-ai-panel {
+  display: grid;
+  gap: 16px;
+}
+
+.team-ai-notice {
+  margin: 0;
+  color: #94a3b8;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.team-ai-tool {
+  padding: 18px;
+  border: 1px solid #334155;
+  border-radius: 12px;
+  background: rgba(30, 41, 59, 0.5);
+}
+
+.team-ai-tool h4 {
+  margin: 0 0 8px;
+  color: #e2e8f0;
+  font-size: 15px;
+}
+
+.team-ai-tool p {
+  margin: 0 0 14px;
+  color: #94a3b8;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.team-ai-goal-label {
+  display: block;
+  margin-bottom: 8px;
+  color: #cbd5e1;
+  font-size: 13px;
+}
+
+.team-ai-goal {
+  --el-input-text-color: #e2e8f0;
+  --el-input-bg-color: #0f172a;
+  --el-input-border-color: #475569;
+  --el-input-hover-border-color: #64748b;
+  --el-input-focus-border-color: #38bdf8;
+  --el-input-placeholder-color: #94a3b8;
+  margin-bottom: 14px;
+}
+
+.team-ai-goal :deep(.el-input__count) {
+  color: #94a3b8;
+  background: #0f172a;
 }
 
 /* 页面头部 */

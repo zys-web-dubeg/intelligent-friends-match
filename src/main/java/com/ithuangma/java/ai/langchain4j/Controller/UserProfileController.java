@@ -5,6 +5,8 @@ import com.ithuangma.java.ai.langchain4j.entity.UserProfile;
 import com.ithuangma.java.ai.langchain4j.Service.UserProfileService;
 import com.ithuangma.java.ai.langchain4j.Service.TeamService;
 import com.ithuangma.java.ai.langchain4j.Bean.Result;
+import com.ithuangma.java.ai.langchain4j.common.ErrorCode;
+import com.ithuangma.java.ai.langchain4j.exception.BusinessException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 
@@ -23,12 +25,30 @@ public class UserProfileController {
 
     // 保存或更新用户画像
     @PostMapping
-    public Result saveUserProfile(@RequestBody UserProfile userProfile) {
+    public Result saveUserProfile(@RequestBody(required = false) UserProfile userProfile,
+                                  @RequestAttribute(value = "userId", required = false) Long userId) {
+        if (userId == null || userId <= 0) {
+            throw new BusinessException(ErrorCode.NOT_LOGIN, "请先登录后再保存个人画像");
+        }
+        if (userProfile == null) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "个人画像不能为空");
+        }
+        if (userProfile.getUserId() != null && !userId.equals(userProfile.getUserId())) {
+            throw new BusinessException(ErrorCode.NO_AUTH, "只能保存当前登录用户的个人画像");
+        }
+        if (userProfile.getIntroduction() != null && userProfile.getIntroduction().length() > 500) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "个人介绍最多500个字符");
+        }
         try {
+            UserProfile existingProfile = userProfileService.getUserProfileByUserId(userId);
+            userProfile.setUserId(userId);
+            userProfile.setId(existingProfile == null ? null : existingProfile.getId());
             UserProfile savedProfile = userProfileService.saveUserProfile(userProfile);
             return Result.ok(savedProfile);
-        } catch (Exception e) {
-            return Result.fail(500, "保存用户画像失败: " + e.getMessage());
+        } catch (BusinessException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "保存个人画像暂时失败，请稍后重试");
         }
     }
 

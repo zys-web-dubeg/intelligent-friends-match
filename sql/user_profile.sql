@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS `user_profile` (
     `preferences` TEXT DEFAULT NULL COMMENT '偏好设置',
     `personality_traits` TEXT DEFAULT NULL COMMENT '性格特征',
     `communication_style` VARCHAR(255) DEFAULT NULL COMMENT '沟通风格',
+    `introduction` VARCHAR(500) DEFAULT NULL COMMENT '用户确认保存的个人介绍',
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     `avatar` VARCHAR(255) DEFAULT NULL COMMENT '用户头像URL',

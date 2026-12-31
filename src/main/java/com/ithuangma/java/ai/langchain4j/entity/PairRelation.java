@@ -26,4 +26,7 @@ public class PairRelation {
     private String matchType;
 
     private String message;
+
+    @Builder.Default
+    private Long requestVersion = 1L;
 }

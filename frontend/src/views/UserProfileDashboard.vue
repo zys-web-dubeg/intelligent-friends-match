@@ -8,10 +8,15 @@
           <h2>伙伴画像中心</h2>
           <p>完善您的个人信息，获得更好的匹配和推荐</p>
         </div>
-        <el-button type="primary" class="edit-btn" @click="showEditModal = true">
-          <i class="fa-solid fa-pencil"></i>
-          <span>编辑画像</span>
-        </el-button>
+        <div class="header-actions">
+          <el-button class="intro-assist-btn" :disabled="loading || !!loadError" @click="openIntroductionEditor">
+            AI 生成介绍
+          </el-button>
+          <el-button type="primary" class="edit-btn" @click="showEditModal = true">
+            <i class="fa-solid fa-pencil"></i>
+            <span>编辑画像</span>
+          </el-button>
+        </div>
       </div>
 
       <ProfileCompleteness class="completeness-card" :profile="userProfile" :user="currentUser"
@@ -43,6 +48,11 @@
                 </div>
               </div>
               
+              <div class="overview-item">
+                <label>个人介绍</label>
+                <p class="item-value introduction-text">{{ userProfile.introduction || '还没有个人介绍，试试 AI 生成后再编辑完善。' }}</p>
+              </div>
+
               <!-- MBTI类型 -->
               <div class="overview-item mbti-item">
                 <label>MBTI类型</label>
@@ -121,7 +131,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { getUserProfile } from '@/api/userProfileService'
@@ -141,12 +151,19 @@ const router = useRouter()
 
 // 编辑弹窗显示状态
 const showEditModal = ref(false)
+let disposed = false
+
+const openIntroductionEditor = () => {
+  showEditModal.value = true
+  ElMessage.info('请在编辑器的「个人介绍」处点击「AI 生成介绍」，预览应用后仍需保存画像')
+}
 
 // 当前用户
 const currentUser = getUser()
 
 // 加载用户画像
 const loadUserProfile = async () => {
+  if (disposed) return
   if (!currentUser?.id) {
     ElMessage.error('请先登录')
     loading.value = false
@@ -157,23 +174,26 @@ const loadUserProfile = async () => {
   loadError.value = ''
   try {
     const response = await getUserProfile(currentUser.id)
+    if (disposed) return
     if (response.code === 200 && response.data) {
       userProfile.value = response.data
     } else {
       userProfile.value = null
     }
   } catch (error) {
+    if (disposed) return
     userProfile.value = null
     if (Number(error.code || error.response?.status) !== 404) {
       loadError.value = '画像加载失败，请重试后查看完成度。'
     }
   } finally {
-    loading.value = false
+    if (!disposed) loading.value = false
   }
 }
 
 // 处理画像保存成功
 const handleProfileSaved = (savedProfile) => {
+  if (disposed) return
   userProfile.value = savedProfile
   loadError.value = ''
 }
@@ -181,12 +201,17 @@ const handleProfileSaved = (savedProfile) => {
 // 初始化加载
 onMounted(async () => {
   await loadUserProfile()
+  if (disposed) return
   if (route.query.edit === 'true') {
     showEditModal.value = true
     const query = { ...route.query }
     delete query.edit
     router.replace({ path: route.path, query })
   }
+})
+
+onBeforeUnmount(() => {
+  disposed = true
 })
 </script>
 
@@ -222,6 +247,28 @@ onMounted(async () => {
   margin: 0;
   color: #94a3b8;
   font-size: 14px;
+}
+
+.header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+}
+
+.header-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.intro-assist-btn {
+  --el-button-bg-color: rgba(14, 165, 233, 0.12);
+  --el-button-border-color: rgba(56, 189, 248, 0.4);
+  --el-button-text-color: #7dd3fc;
+  --el-button-hover-bg-color: rgba(14, 165, 233, 0.2);
+  --el-button-hover-border-color: #38bdf8;
+  --el-button-hover-text-color: #e0f2fe;
+  border-radius: 12px;
 }
 
 .edit-btn {
@@ -306,6 +353,12 @@ onMounted(async () => {
   color: #e2e8f0;
   font-size: 14px;
   line-height: 1.5;
+}
+
+.introduction-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* MBTI特殊样式 */

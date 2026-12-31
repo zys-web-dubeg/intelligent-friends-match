@@ -18,6 +18,10 @@ public interface PartnerMatchingService {
      */
     PairRelation sendRequest(Long fromUserId, Long toUserId, String message);
 
+    PairRelation getPendingRequestForConfirmation(Long requestId, Long userId);
+
+    PairRelation decideRequest(Long requestId, Long userId, Long expectedVersion, boolean accept);
+
     /**
      * 接受匹配请求
      */

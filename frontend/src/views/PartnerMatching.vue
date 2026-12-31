@@ -111,9 +111,64 @@
                     </div>
                   </div>
                 </div>
+                <section class="ai-pending-actions" aria-labelledby="pending-ai-actions-title">
+                  <div class="ai-pending-heading">
+                    <h3 id="pending-ai-actions-title">待确认操作 <span>{{ currentPendingAiActions.length }}</span></h3>
+                    <el-button
+                      size="small"
+                      :loading="pendingAiActionsLoading"
+                      :disabled="!aiMemoryId || aiSending || aiActionBusyId !== null"
+                      @click="loadPendingAiActions"
+                    >刷新</el-button>
+                  </div>
+                  <p class="ai-pending-notice">仅显示当前会话的建议。AI 不会自动执行操作，确认后才会实际生效。</p>
+                  <p v-if="pendingAiActionsError" class="ai-pending-error" role="alert">{{ pendingAiActionsError }}</p>
+                  <p v-else-if="pendingAiActionsLoading" class="ai-pending-notice" role="status">正在读取待确认操作…</p>
+                  <p v-else-if="!currentPendingAiActions.length" class="ai-pending-notice">当前会话暂无待确认操作。</p>
+                  <div v-if="currentPendingAiActions.length" class="ai-pending-list">
+                    <article v-for="action in currentPendingAiActions" :key="action.actionId" class="ai-pending-card">
+                      <h4>{{ action.title }}</h4>
+                      <p class="ai-pending-description">{{ action.description }}</p>
+                      <p class="ai-pending-expiry">
+                        {{ isAiActionExpired(action) ? '已过期' : '有效至' }} ·
+                        <time :datetime="action.expiresAt">{{ formatAiActionExpiry(action.expiresAt) }}</time>
+                      </p>
+                      <small class="ai-pending-id">操作编号：{{ action.actionId }}</small>
+                      <div class="ai-pending-buttons">
+                        <el-button
+                          size="small"
+                          type="primary"
+                          :loading="aiActionBusyId === action.actionId"
+                          :disabled="pendingAiActionsLoading || aiSending || aiActionBusyId !== null || isAiActionExpired(action)"
+                          @click="confirmPendingAiAction(action)"
+                        >确认操作</el-button>
+                        <el-button
+                          size="small"
+                          :disabled="pendingAiActionsLoading || aiSending || aiActionBusyId !== null"
+                          @click="dismissPendingAiAction(action)"
+                        >取消操作</el-button>
+                      </div>
+                    </article>
+                  </div>
+                </section>
               </div>
 
               <!-- 输入区域 -->
+              <div class="ai-social-shortcuts" role="group" aria-label="社交建议快捷问题">
+                <span class="ai-shortcuts-label">社交建议 · 点击仅填入，确认后自行发送</span>
+                <button
+                  v-for="question in socialAdviceQuestions"
+                  :key="question"
+                  type="button"
+                  class="suggestion-chip"
+                  :disabled="aiSending"
+                  @click="fillAiQuestion(question)"
+                >{{ question }}</button>
+                <button type="button" class="suggestion-chip" @click="openIcebreakerShortcut">
+                  <i class="fa-solid fa-comment-dots" aria-hidden="true"></i>
+                  <span>选伙伴，生成破冰话题</span>
+                </button>
+              </div>
               <div class="ai-chat-input-area">
                 <EmojiPicker :disabled="aiSending" @select="insertAiEmoji" />
                 <el-input
@@ -235,6 +290,22 @@
                   </div>
                 </div>
                 <div class="card-actions">
+                  <el-button
+                    size="small"
+                    class="action-btn ai-assist-btn"
+                    @click="openAiAssist('reason', item.userProfile.userId, item.userProfile.username)"
+                  >
+                    <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                    <span>AI推荐理由</span>
+                  </el-button>
+                  <el-button
+                    size="small"
+                    class="action-btn ai-assist-btn"
+                    @click="openAiAssist('icebreaker', item.userProfile.userId, item.userProfile.username, currentMatchType, true)"
+                  >
+                    <i class="fa-solid fa-comment-dots" aria-hidden="true"></i>
+                    <span>生成破冰话题</span>
+                  </el-button>
                   <RouterLink class="profile-detail-link" :to="profileRoute(item.userProfile.userId)">查看资料</RouterLink>
                   <PartnerActions :user-id="item.userProfile.userId" :username="item.userProfile.username || `伙伴 ${item.userProfile.userId}`" />
                   <el-button
@@ -302,6 +373,15 @@
                   </div>
                 </div>
                 <div class="card-actions">
+                  <el-button
+                    size="small"
+                    class="action-btn ai-assist-btn"
+                    title="生成话题供预览和复制，不会向伙伴发送消息"
+                    @click="openAiAssist('icebreaker', item.partnerUserId, item.username, item.matchType || 'friend')"
+                  >
+                    <i class="fa-solid fa-comment-dots" aria-hidden="true"></i>
+                    <span>破冰话题</span>
+                  </el-button>
                   <RouterLink class="profile-detail-link" :to="profileRoute(item.partnerUserId)">查看资料</RouterLink>
                   <PartnerActions :user-id="item.partnerUserId" :username="item.username || `伙伴 ${item.partnerUserId}`" :relation-id="item.relationId" @groups-updated="loadFriendGroups" />
                   <el-button size="small" class="action-btn unmatch-btn" @click="handleUnmatch(item.relationId)">
@@ -392,6 +472,14 @@
           </el-tab-pane>
         </el-tabs>
       </div>
+      <AiAssistDialog
+        v-if="aiAssistVisible && aiAssistTarget"
+        v-model="aiAssistVisible"
+        :title="aiAssistTitle"
+        :generate="generatePartnerAssist"
+        :apply-label="aiAssistMode === 'icebreaker' && aiAssistTarget.canInvite ? '填入邀请留言' : ''"
+        @apply="applyPartnerIcebreaker"
+      />
     </div>
   </AppLayout>
 </template>
@@ -404,6 +492,8 @@ import AppLayout from '@/layouts/AppLayout.vue'
 import EmojiPicker from '@/components/EmojiPicker.vue'
 import OnlineStatus from '@/components/OnlineStatus.vue'
 import PartnerActions from '@/components/PartnerActions.vue'
+import AiAssistDialog from '@/components/AiAssistDialog.vue'
+import { getAiMatchReason, generateIcebreaker, getPendingAiActions, confirmAiAction, dismissAiAction } from '@/api/aiAssistService'
 import { useUserPresence } from '@/composables/useUserPresence'
 import { useEmojiInput, MAX_MESSAGE_LENGTH, messageLength, isMessageTooLong } from '@/composables/useEmojiInput'
 import { refreshNotifications } from '@/composables/useNotifications'
@@ -546,6 +636,200 @@ const aiMessages = ref([])
 const aiSending = ref(false)
 const aiMemoryId = ref(null)
 const chatMessageRef = ref(null)
+const pendingAiActions = ref([])
+const pendingAiActionsMemoryId = ref(null)
+const pendingAiActionsLoading = ref(false)
+const pendingAiActionsError = ref('')
+const aiActionBusyId = ref(null)
+const aiActionNow = ref(Date.now())
+const currentPendingAiActions = computed(() => pendingAiActionsMemoryId.value === aiMemoryId.value
+  ? pendingAiActions.value : [])
+let pendingAiActionsController = null
+let pendingAiActionsLoadRevision = 0
+let aiSessionRevision = 0
+let aiActionClockTimer = null
+let partnerPageActive = true
+
+const isCurrentAiSession = (memoryId, revision) => partnerPageActive
+  && aiMemoryId.value === memoryId && aiSessionRevision === revision
+
+const cancelPendingAiActionsLoad = () => {
+  pendingAiActionsLoadRevision += 1
+  pendingAiActionsController?.abort()
+  pendingAiActionsController = null
+  pendingAiActionsLoading.value = false
+}
+
+const resetPendingAiActions = () => {
+  aiSessionRevision += 1
+  cancelPendingAiActionsLoad()
+  pendingAiActions.value = []
+  pendingAiActionsMemoryId.value = null
+  pendingAiActionsError.value = ''
+  aiActionBusyId.value = null
+}
+
+const loadPendingAiActions = async () => {
+  const memoryId = aiMemoryId.value
+  if (!partnerPageActive || !memoryId) return
+  cancelPendingAiActionsLoad()
+  const loadRevision = pendingAiActionsLoadRevision
+  const sessionRevision = aiSessionRevision
+  const controller = new AbortController()
+  pendingAiActionsController = controller
+  pendingAiActionsLoading.value = true
+  pendingAiActionsError.value = ''
+  try {
+    const response = await getPendingAiActions(memoryId, controller.signal)
+    if (!isCurrentAiSession(memoryId, sessionRevision) || loadRevision !== pendingAiActionsLoadRevision || controller.signal.aborted) return
+    if (response?.code !== 200 || !Array.isArray(response.data)) throw new Error('待确认操作返回格式异常')
+    pendingAiActions.value = response.data.filter(action => action
+      && ['string', 'number'].includes(typeof action.actionId) && String(action.actionId).trim()
+      && typeof action.title === 'string' && action.title.trim()
+      && typeof action.description === 'string' && action.description.trim()
+      && typeof action.expiresAt === 'string' && Number.isFinite(Date.parse(action.expiresAt))
+      && (action.memoryId == null || String(action.memoryId) === String(memoryId)))
+    pendingAiActionsMemoryId.value = memoryId
+    aiActionNow.value = Date.now()
+  } catch {
+    if (!isCurrentAiSession(memoryId, sessionRevision) || loadRevision !== pendingAiActionsLoadRevision || controller.signal.aborted) return
+    pendingAiActionsError.value = '待确认操作加载失败，请点击刷新重试。'
+  } finally {
+    if (isCurrentAiSession(memoryId, sessionRevision) && loadRevision === pendingAiActionsLoadRevision) {
+      pendingAiActionsLoading.value = false
+      pendingAiActionsController = null
+    }
+  }
+}
+
+const isAiActionExpired = action => Date.parse(action.expiresAt) <= aiActionNow.value
+const formatAiActionExpiry = expiresAt => new Date(expiresAt).toLocaleString('zh-CN', { hour12: false })
+
+const confirmPendingAiAction = async (action) => {
+  const memoryId = aiMemoryId.value
+  const sessionRevision = aiSessionRevision
+  aiActionNow.value = Date.now()
+  if (!memoryId || !partnerPageActive || pendingAiActionsLoading.value || aiSending.value || aiActionBusyId.value !== null
+    || !currentPendingAiActions.value.some(item => item.actionId === action.actionId) || isAiActionExpired(action)) return
+  aiActionBusyId.value = action.actionId
+  let submitted = false
+  try {
+    await ElMessageBox.confirm(`${action.description}\n\n只有点击“确认执行”才会执行此操作，请核对对象和操作内容。`, action.title, {
+      confirmButtonText: '确认执行',
+      cancelButtonText: '暂不执行',
+      type: 'warning',
+      dangerouslyUseHTMLString: false,
+      customClass: 'partner-ai-action-confirm',
+    })
+    if (!isCurrentAiSession(memoryId, sessionRevision)) return
+    aiActionNow.value = Date.now()
+    if (!currentPendingAiActions.value.some(item => item.actionId === action.actionId) || isAiActionExpired(action)) {
+      ElMessage.warning('该操作已失效，请刷新待确认操作。')
+      return
+    }
+    submitted = true
+    const response = await confirmAiAction(action.actionId, memoryId)
+    if (!isCurrentAiSession(memoryId, sessionRevision)) return
+    if (response?.code !== 200) throw new Error('操作未完成，请刷新后核对状态')
+    cancelPendingAiActionsLoad()
+    pendingAiActions.value = pendingAiActions.value.filter(item => item.actionId !== action.actionId)
+    ElMessage.success(typeof response.data === 'string' && response.data.trim() ? response.data : '操作已确认执行')
+    selectedIds.value = []
+    allSelected.value = false
+    refreshNotifications()
+    await Promise.all([loadRecommendations(), loadMyPartners(), loadReceived(), loadSent(), loadFriendGroups()])
+    if (isCurrentAiSession(memoryId, sessionRevision)) await loadPendingAiActions()
+  } catch (failure) {
+    if (!isCurrentAiSession(memoryId, sessionRevision) || failure === 'cancel' || failure === 'close') return
+    ElMessage.error(failure?.message || '操作执行失败，请刷新后核对状态，不会自动重试执行。')
+    if (submitted) await loadPendingAiActions()
+  } finally {
+    if (isCurrentAiSession(memoryId, sessionRevision)) aiActionBusyId.value = null
+  }
+}
+
+const dismissPendingAiAction = async (action) => {
+  const memoryId = aiMemoryId.value
+  const sessionRevision = aiSessionRevision
+  if (!memoryId || !partnerPageActive || pendingAiActionsLoading.value || aiSending.value || aiActionBusyId.value !== null
+    || !currentPendingAiActions.value.some(item => item.actionId === action.actionId)) return
+  aiActionBusyId.value = action.actionId
+  try {
+    const response = await dismissAiAction(action.actionId, memoryId)
+    if (!isCurrentAiSession(memoryId, sessionRevision)) return
+    if (response?.code !== 200) throw new Error('取消操作失败，请稍后重试')
+    cancelPendingAiActionsLoad()
+    pendingAiActions.value = pendingAiActions.value.filter(item => item.actionId !== action.actionId)
+    pendingAiActionsError.value = ''
+    ElMessage.success('已取消该操作，未执行任何匹配变更')
+  } catch (failure) {
+    if (isCurrentAiSession(memoryId, sessionRevision)) ElMessage.error(failure?.message || '取消操作失败，请稍后重试')
+  } finally {
+    if (isCurrentAiSession(memoryId, sessionRevision)) aiActionBusyId.value = null
+  }
+}
+
+watch(aiMemoryId, resetPendingAiActions, { flush: 'sync' })
+
+const socialAdviceQuestions = [
+  '我适合找什么类型的伙伴？',
+  '如何向新伙伴打招呼？',
+  '对方一直没有回复怎么办？',
+  '如何礼貌拒绝匹配请求？',
+  '如何邀请伙伴加入队伍？',
+]
+const aiAssistVisible = ref(false)
+const aiAssistMode = ref('reason')
+const aiAssistTarget = ref(null)
+const aiAssistTitle = computed(() => {
+  if (!aiAssistTarget.value) return ''
+  const action = aiAssistMode.value === 'reason' ? 'AI推荐理由' : '破冰话题'
+  const hint = aiAssistMode.value === 'icebreaker' && !aiAssistTarget.value.canInvite ? '（仅预览和复制）' : ''
+  return `${aiAssistTarget.value.username} · ${action}${hint}`
+})
+
+const openAiAssist = (mode, targetUserId, targetUsername, matchType = currentMatchType.value, canInvite = false) => {
+  if (!targetUserId) {
+    ElMessage.warning('请先选择一位真实伙伴')
+    return
+  }
+  aiAssistMode.value = mode
+  aiAssistTarget.value = {
+    userId: targetUserId,
+    username: targetUsername || `伙伴 ${targetUserId}`,
+    matchType: matchTypes.some(type => type.value === matchType) ? matchType : 'friend',
+    canInvite,
+  }
+  aiAssistVisible.value = true
+}
+
+const generatePartnerAssist = (signal) => {
+  const target = aiAssistTarget.value
+  return aiAssistMode.value === 'reason'
+    ? getAiMatchReason(target.userId, target.matchType, signal)
+    : generateIcebreaker(target.userId, target.matchType, signal)
+}
+
+const applyPartnerIcebreaker = async (text) => {
+  const target = aiAssistTarget.value
+  if (aiAssistMode.value !== 'icebreaker' || !target?.canInvite || typeof text !== 'string' || !text.trim()) return
+  aiAssistVisible.value = false
+  await nextTick()
+  if (partnerPageActive) await handleSendRequest(target.userId, text)
+}
+
+const fillAiQuestion = async (question) => {
+  if (aiSending.value) return
+  aiInput.value = question
+  await nextTick()
+  aiInputRef.value?.focus()
+}
+
+const openIcebreakerShortcut = () => {
+  activeTab.value = 'recommend'
+  ElMessage.info('请先选择一位伙伴，点击推荐卡片上的“生成破冰话题”；已有伙伴也可在“我的伙伴”中生成。')
+}
+
 let partnerMatchingChat = null // XHR请求引用，用于中断
 
 // UUID转数字（用于对话记忆ID）
@@ -644,6 +928,7 @@ const onTabChange = (tab) => {
         localStorage.setItem('partner_matching_uuid', aiMemoryId.value)
       }
     }
+    if (!aiSending.value) loadPendingAiActions()
   } else if (tab === 'recommend') loadRecommendations()
   else if (tab === 'my-partners') { loadMyPartners(); loadFriendGroups() }
   else if (tab === 'received') loadReceived()
@@ -869,21 +1154,30 @@ const loadSent = async () => {
 }
 
 // 发送邀请
-const handleSendRequest = async (toUserId) => {
+const handleSendRequest = async (toUserId, initialMessage = '') => {
+  if (!partnerPageActive) return
+  const targetProfile = recommendList.value.find(item => String(item.userProfile?.userId) === String(toUserId))?.userProfile
+  const targetName = targetProfile?.username || `伙伴 ${toUserId}`
   try {
-    await ElMessageBox.confirm('确定要向该伙伴发送邀请吗？', '提示', {
-      confirmButtonText: '发送',
+    const { value } = await ElMessageBox.prompt(`向 ${targetName}（ID：${toUserId}）发送匹配邀请。请核对留言，只有点击“确认发送”才会真正发送。`, '发送匹配邀请', {
+      inputType: 'textarea',
+      inputValue: initialMessage,
+      inputPlaceholder: '介绍一下自己，聊聊想一起做的事（选填，最多 200 个字符）',
+      inputValidator: value => (value || '').length <= 200 || '邀请留言最多 200 个字符，请修改后再发送',
+      confirmButtonText: '确认发送',
       cancelButtonText: '取消',
       type: 'info',
+      customClass: 'partner-invite-message-box',
     })
-    await sendMatchRequest(toUserId)
+    if (!partnerPageActive) return
+    await sendMatchRequest(toUserId, (value || '').trim())
     recommendList.value = recommendList.value.filter(item => String(item.userProfile?.userId) !== String(toUserId))
     selectedIds.value = selectedIds.value.filter(userId => String(userId) !== String(toUserId))
     allSelected.value = recommendList.value.length > 0 && selectedIds.value.length === recommendList.value.length
     ElMessage.success('邀请已发送')
-  } catch (e) {
-    if (e !== 'cancel') {
-      ElMessage.error(e.message || '发送邀请失败')
+  } catch (failure) {
+    if (failure !== 'cancel' && failure !== 'close') {
+      ElMessage.error(failure?.message || '发送邀请失败')
     }
   }
 }
@@ -968,7 +1262,7 @@ const handleUnmatch = async (relationId) => {
 // ========== AI智能匹配对话相关 ==========
 
 // 自动滚动到底部
-watch(aiMessages, () => {
+watch([aiMessages, currentPendingAiActions], () => {
   nextTick(() => {
     if (chatMessageRef.value) {
       chatMessageRef.value.scrollTop = chatMessageRef.value.scrollHeight
@@ -1006,7 +1300,10 @@ const newAiChat = () => {
     partnerMatchingChat.abort()
     partnerMatchingChat = null
   }
-  const newUuid = uuidToNumber(uuidv4())
+  resetPendingAiActions()
+  const candidateMemoryId = uuidToNumber(uuidv4())
+  const newUuid = candidateMemoryId && candidateMemoryId !== aiMemoryId.value
+    ? candidateMemoryId : ((Number(aiMemoryId.value) || 0) % 999999) + 1
   localStorage.setItem('partner_matching_uuid', newUuid)
   aiMemoryId.value = newUuid
   aiMessages.value = []
@@ -1043,30 +1340,34 @@ const sendAiRequest = (message) => {
     }
   }
 
-  const chat = chatWithPartnerAgent(aiMemoryId.value, message)
+  const memoryId = aiMemoryId.value
+  const sessionRevision = aiSessionRevision
+  const chat = chatWithPartnerAgent(memoryId, message)
   partnerMatchingChat = chat
 
   chat.onProgress((newText) => {
-    if (partnerMatchingChat !== chat) return
+    if (partnerMatchingChat !== chat || !isCurrentAiSession(memoryId, sessionRevision)) return
     botMsg.content += newText
   })
 
   chat.onComplete(() => {
-    if (partnerMatchingChat !== chat) return
+    if (partnerMatchingChat !== chat || !isCurrentAiSession(memoryId, sessionRevision)) return
     botMsg.isTyping = false
     if (!botMsg.content.trim()) botMsg.content = 'AI暂未返回内容，请重新提问'
     aiSending.value = false
     partnerMatchingChat = null
     refreshNotifications()
+    loadPendingAiActions()
   })
 
   chat.onError((error) => {
-    if (partnerMatchingChat !== chat) return
+    if (partnerMatchingChat !== chat || !isCurrentAiSession(memoryId, sessionRevision)) return
     const errorMessage = error.message || 'AI匹配服务暂时不可用，请稍后重试'
     botMsg.content = botMsg.content ? `${botMsg.content}\n\n${errorMessage}` : errorMessage
     botMsg.isTyping = false
     aiSending.value = false
     partnerMatchingChat = null
+    loadPendingAiActions()
   })
 }
 
@@ -1082,10 +1383,14 @@ const initAiChat = () => {
 }
 
 onMounted(() => {
+  aiActionClockTimer = window.setInterval(() => { aiActionNow.value = Date.now() }, 1000)
   onTabChange(activeTab.value)
 })
 
 onBeforeUnmount(() => {
+  partnerPageActive = false
+  resetPendingAiActions()
+  window.clearInterval(aiActionClockTimer)
   partnerMatchingChat?.abort()
   partnerMatchingChat = null
 })
@@ -1583,6 +1888,163 @@ onBeforeUnmount(() => {
   transform: translateY(-1px);
 }
 
+.ai-assist-btn {
+  margin-left: 0;
+  background: rgba(14, 165, 233, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  color: #7dd3fc;
+}
+
+.ai-assist-btn:hover {
+  background: rgba(14, 165, 233, 0.22);
+  border-color: #38bdf8;
+  color: #e0f2fe;
+}
+
+.ai-social-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+  background: rgba(15, 23, 42, 0.72);
+  max-height: 170px;
+  overflow-y: auto;
+}
+
+.ai-shortcuts-label {
+  width: 100%;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.ai-social-shortcuts .suggestion-chip {
+  max-width: 100%;
+  padding: 6px 10px;
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+}
+
+.ai-social-shortcuts .suggestion-chip:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+  transform: none;
+}
+
+.ai-social-shortcuts .suggestion-chip:focus-visible,
+.ai-assist-btn:focus-visible {
+  outline: 2px solid #7dd3fc;
+  outline-offset: 3px;
+}
+
+:global(.partner-invite-message-box),
+:global(.partner-ai-action-confirm) {
+  --el-messagebox-bg-color: #162238;
+  --el-messagebox-title-color: #e2e8f0;
+  --el-messagebox-content-color: #a9bad1;
+  --el-text-color-regular: #a9bad1;
+  --el-fill-color-blank: #111c30;
+  border-color: #2b3b54;
+}
+
+:global(.partner-invite-message-box .el-textarea__inner) {
+  background: #111c30;
+  color: #e2e8f0;
+}
+
+:global(.partner-ai-action-confirm .el-message-box__message) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ai-pending-actions {
+  flex-shrink: 0;
+  padding: 16px;
+  border: 1px solid rgba(56, 189, 248, 0.24);
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.8);
+  overflow-wrap: anywhere;
+}
+
+.ai-pending-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.ai-pending-heading h3 {
+  margin: 0;
+  color: #e2e8f0;
+  font-size: 14px;
+}
+
+.ai-pending-heading h3 span {
+  margin-left: 6px;
+  color: #7dd3fc;
+}
+
+.ai-pending-notice,
+.ai-pending-expiry,
+.ai-pending-id {
+  margin: 10px 0 0;
+  color: #94a3b8;
+  font-size: 12px;
+  line-height: 1.8;
+}
+
+.ai-pending-error {
+  margin: 10px 0 0;
+  color: #fbbf24;
+  font-size: 12px;
+  line-height: 1.8;
+}
+
+.ai-pending-list {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.ai-pending-card {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 10px;
+  background: rgba(2, 6, 23, 0.36);
+}
+
+.ai-pending-card h4 {
+  margin: 0;
+  color: #dbeafe;
+  font-size: 14px;
+}
+
+.ai-pending-description {
+  margin: 10px 0 0;
+  color: #cbd5e1;
+  white-space: pre-wrap;
+  font-size: 13px;
+  line-height: 1.8;
+}
+
+.ai-pending-id {
+  display: block;
+}
+
+.ai-pending-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.ai-pending-buttons .el-button + .el-button {
+  margin-left: 0;
+}
+
 .send-btn {
   flex: 1;
   background: linear-gradient(135deg, #0ea5e9 0%, #8b5cf6 100%);
@@ -1771,6 +2233,7 @@ onBeforeUnmount(() => {
 /* 消息区域 */
 .ai-chat-messages {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 20px;
   display: flex;

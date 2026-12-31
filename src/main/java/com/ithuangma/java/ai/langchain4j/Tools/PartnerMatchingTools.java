@@ -1,6 +1,7 @@
 package com.ithuangma.java.ai.langchain4j.Tools;
 
 import com.ithuangma.java.ai.langchain4j.Service.PartnerMatchingService;
+import com.ithuangma.java.ai.langchain4j.Service.AiActionConfirmationService;
 import com.ithuangma.java.ai.langchain4j.Service.TeamService;
 import com.ithuangma.java.ai.langchain4j.Service.UserProfileService;
 import com.ithuangma.java.ai.langchain4j.entity.PairRelation;
@@ -32,6 +33,9 @@ public class PartnerMatchingTools {
 
     @Autowired
     private TeamService teamService;
+
+    @Autowired
+    private AiActionConfirmationService confirmationService;
 
     // ==================== 伙伴推荐相关工具 ====================
 
@@ -145,20 +149,17 @@ public class PartnerMatchingTools {
     /**
      * 发送匹配请求
      */
-    @Tool(name = "发送匹配请求", value = "向指定用户发送匹配请求，建立伙伴关系。" +
+    @Tool(name = "发送匹配请求", value = "准备向指定用户发送匹配请求的待确认卡片，不会直接发送。" +
             "提供目标用户ID和留言即可，无需选择关系类型。每两人只建立一份伙伴关系，已有伙伴或待处理邀请不能重复添加。" +
-            "发送前请先确认用户确实想与目标用户建立匹配。")
+            "用户必须点击页面待确认卡片并二次确认后才会发送；不能宣称已经发送。")
     public String sendMatchRequest(
             @ToolMemoryId String memoryId,
             @P(value = "目标用户的ID") Long toUserId,
             @P(value = "附带的留言消息，用于向对方介绍自己") String message) {
         try {
-            PairRelation relation = partnerMatchingService.sendRequest(PartnerConversationIdentity.userId(memoryId), toUserId, message);
-            return "匹配请求已成功发送！请求ID：" + relation.getId() +
-                    "\n留言：" + (message == null ? "" : message) +
-                    "\n对方尚未回应，请耐心等待。你也可以随时查看你的匹配请求状态。";
+            return pendingActionMessage(confirmationService.proposeInvitation(memoryId, toUserId, message));
         } catch (Exception e) {
-            return "发送匹配请求失败：" + e.getMessage();
+            return "无法准备伙伴邀请，请检查目标和留言，或直接在伙伴页面操作。";
         }
     }
 
@@ -228,30 +229,26 @@ public class PartnerMatchingTools {
     /**
      * 接受匹配请求
      */
-    @Tool(name = "接受匹配请求", value = "接受别人发来的匹配请求，建立伙伴关系。" +
-            "接受后双方即成为匹配伙伴。")
+    @Tool(name = "接受匹配请求", value = "准备接受匹配请求的待确认卡片，用户在页面二次确认前不会改变关系。")
     public String acceptMatchRequest(@ToolMemoryId String memoryId,
                                      @P(value = "要接受的匹配请求ID") Long requestId) {
         try {
-            PairRelation relation = partnerMatchingService.acceptRequest(requestId, PartnerConversationIdentity.userId(memoryId));
-            return "已成功接受匹配请求！你现在和用户" + relation.getFromUserId() +
-                    "已成为伙伴，可以通过好友分组整理这位伙伴。";
+            return pendingActionMessage(confirmationService.proposeRequestDecision(memoryId, requestId, true));
         } catch (Exception e) {
-            return "接受匹配请求失败：" + e.getMessage();
+            return "无法准备接受请求，请到收到的请求页面核对。";
         }
     }
 
     /**
      * 拒绝匹配请求
      */
-    @Tool(name = "拒绝匹配请求", value = "拒绝别人发来的匹配请求，系统会通知发送者处理结果。")
+    @Tool(name = "拒绝匹配请求", value = "准备拒绝匹配请求的待确认卡片，页面二次确认后才会拒绝并通知对方。")
     public String rejectMatchRequest(@ToolMemoryId String memoryId,
                                      @P(value = "要拒绝的匹配请求ID") Long requestId) {
         try {
-            PairRelation relation = partnerMatchingService.rejectRequest(requestId, PartnerConversationIdentity.userId(memoryId));
-            return "已拒绝来自用户" + relation.getFromUserId() + "的匹配请求。";
+            return pendingActionMessage(confirmationService.proposeRequestDecision(memoryId, requestId, false));
         } catch (Exception e) {
-            return "拒绝匹配请求失败：" + e.getMessage();
+            return "无法准备拒绝请求，请到收到的请求页面核对。";
         }
     }
 
@@ -300,16 +297,16 @@ public class PartnerMatchingTools {
     /**
      * 更新用户标签
      */
-    @Tool(name = "更新用户标签", value = "更新用户的个人标签，标签可以帮助系统更精准地推荐伙伴和队伍。" +
+    @Tool(name = "更新用户标签", value = "准备替换用户标签的待确认卡片，不直接修改原文。" +
+            "用户在页面预览新标签并二次确认后才会更新。" +
             "标签格式建议用逗号分隔，例如：编程,AI,阅读,系统设计")
     public String updateUserTags(
             @ToolMemoryId String memoryId,
             @P(value = "新的标签内容，建议用逗号分隔") String tags) {
         try {
-            UserProfile profile = userProfileService.updateUserTags(PartnerConversationIdentity.userId(memoryId), tags);
-            return "用户标签已更新为：" + tags + "\n系统会根据新标签重新为你推荐更合适的伙伴和队伍。";
+            return pendingActionMessage(confirmationService.proposeTagsUpdate(memoryId, tags));
         } catch (Exception e) {
-            return "更新用户标签时出现异常：" + e.getMessage();
+            return "无法准备标签更新，请到画像编辑页手动修改。";
         }
     }
 
@@ -360,24 +357,22 @@ public class PartnerMatchingTools {
     /**
      * 加入队伍
      */
-    @Tool(name = "加入队伍", value = "让用户加入指定的队伍。" +
+    @Tool(name = "加入队伍", value = "准备加入指定队伍的待确认卡片，不直接加入。" +
             "公开队伍可以直接加入，审核队伍需要通过匹配评估，私有队伍需要邀请。" +
-            "加入前请确认用户确实想加入该队伍。")
+            "用户在页面点击并二次确认后才会尝试加入。")
     public String joinTeam(
             @P(value = "要加入的队伍ID") Long teamId,
             @ToolMemoryId String memoryId) {
         try {
-            boolean success = teamService.joinTeam(teamId, PartnerConversationIdentity.userId(memoryId));
-            if (success) {
-                TeamProfile team = teamService.getTeamById(teamId);
-                return "已成功加入队伍「" + (team != null ? team.getName() : teamId) + "」！\n" +
-                        "你现在可以和队伍成员一起交流合作了。";
-            } else {
-                return "加入队伍失败，可能是队伍不存在或你不满足加入条件。";
-            }
+            return pendingActionMessage(confirmationService.proposeJoinTeam(memoryId, teamId));
         } catch (Exception e) {
-            return "加入队伍失败：" + e.getMessage();
+            return "无法准备加入队伍，请前往队伍列表查看。";
         }
+    }
+
+    private String pendingActionMessage(AiActionConfirmationService.Proposal proposal) {
+        return "已准备待确认操作，尚未执行：" + proposal.title() + "\n" + proposal.description()
+                + "\n请用户在本会话下方的待确认卡片中核对并点击确认，10分钟后失效。不能宣称操作成功。";
     }
 
     /**

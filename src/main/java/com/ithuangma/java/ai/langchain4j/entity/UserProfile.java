@@ -32,5 +32,7 @@ public class UserProfile {
 
     private String communicationStyle; // 沟通风格
 
+    private String introduction;
+
     private String avatar; // 用户头像URL
 }

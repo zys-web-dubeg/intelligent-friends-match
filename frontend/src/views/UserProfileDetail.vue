@@ -20,7 +20,7 @@
           </div>
           <RouterLink v-if="isSelf" class="primary-link" to="/user-profile?edit=true">编辑我的画像</RouterLink>
           <el-button v-else type="primary" :disabled="relationship === 'matched' || relationship === 'sent' || relationshipLoading"
-            @click="handleInvite">
+            @click="handleInvite()">
             {{ relationshipLoading ? '正在读取关系…' : relationship === 'matched' ? '已是伙伴' : relationship === 'sent' ? '邀请已发送' : relationship === 'received' ? '查看收到的邀请' : '发送匹配请求' }}
           </el-button>
         </header>
@@ -58,9 +58,11 @@
               <h2 id="more-actions-title">更多伙伴操作</h2>
               <p>匹配成功后可管理好友分组；举报和拉黑暂供预览。</p>
               <PartnerActions v-if="!isSelf" :user-id="route.params.userId" :username="username" :relation-id="groupRelation?.relationId" />
-              <div v-for="action in futureActions" :key="action.label" class="future-action">
-                <el-button disabled :title="action.note">{{ action.label }}</el-button>
-                <small>{{ action.note }}</small>
+              <div v-if="!isSelf" class="icebreaker-action">
+                <el-button class="icebreaker-btn" :disabled="sending" @click="openProfileIcebreaker">
+                  <i class="fa-solid fa-comment-dots" aria-hidden="true"></i> 帮我开始聊天
+                </el-button>
+                <small>{{ canApplyIcebreaker ? '生成破冰话题和开场白，可填入邀请留言，发送前仍需确认。' : '仅预览和复制破冰话题，不会向对方发送消息，也不会开启私聊。' }}</small>
               </div>
             </section>
           </aside>
@@ -69,25 +71,36 @@
 
       <el-dialog v-model="showInvite" title="发送匹配请求" width="min(480px, 92vw)" :close-on-click-modal="!sending" :close-on-press-escape="!sending" :show-close="!sending">
         <p class="invite-description">向 {{ username }} 发送伙伴邀请</p>
+        <p class="invite-confirmation">请核对邀请留言，只有点击“确认发送”才会发送匹配请求，不会自动开启私聊。</p>
         <el-input v-model="inviteMessage" type="textarea" :rows="4" maxlength="200" show-word-limit
           aria-label="邀请留言" placeholder="介绍一下自己，聊聊想一起做的事（选填）" :disabled="sending" />
         <p v-if="inviteError" class="invite-error" role="alert">{{ inviteError }}</p>
         <template #footer>
           <el-button :disabled="sending" @click="showInvite = false">取消</el-button>
-          <el-button type="primary" :loading="sending" @click="submitInvite">确认发送</el-button>
+          <el-button type="primary" :loading="sending" :disabled="inviteMessage.length > 200 || relationshipLoading || relationship !== 'none'" @click="submitInvite">确认发送</el-button>
         </template>
       </el-dialog>
+      <AiAssistDialog
+        v-if="profileIcebreakerVisible && profileIcebreakerTarget"
+        v-model="profileIcebreakerVisible"
+        :title="`${username} · 帮我开始聊天`"
+        :generate="generateProfileIcebreaker"
+        :apply-label="canApplyIcebreaker ? '填入邀请留言' : ''"
+        @apply="applyProfileIcebreaker"
+      />
     </div>
   </AppLayout>
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import AppLayout from '@/layouts/AppLayout.vue'
 import OnlineStatus from '@/components/OnlineStatus.vue'
 import PartnerActions from '@/components/PartnerActions.vue'
+import AiAssistDialog from '@/components/AiAssistDialog.vue'
+import { generateIcebreaker } from '@/api/aiAssistService'
 import { useUserPresence } from '@/composables/useUserPresence'
 import { getUser } from '@/api/authService'
 import { getUserById } from '@/api/userService'
@@ -114,16 +127,16 @@ const sending = ref(false)
 const showInvite = ref(false)
 const inviteMessage = ref('')
 const inviteError = ref('')
+const profileIcebreakerVisible = ref(false)
+const profileIcebreakerTarget = ref(null)
 const matchTypes = [
   { value: 'friend', label: '交友' }, { value: 'study', label: '学习' }, { value: 'hobby', label: '兴趣' },
   { value: 'sports', label: '运动' }, { value: 'game', label: '游戏' }, { value: 'date', label: '恋爱' },
 ]
 const detailFields = [
+  { key: 'introduction', label: '个人介绍' },
   { key: 'interests', label: '兴趣爱好' }, { key: 'personalityTraits', label: '性格特征' },
   { key: 'communicationStyle', label: '沟通风格' }, { key: 'preferences', label: '交友偏好' },
-]
-const futureActions = [
-  { label: 'AI 破冰话题', note: '阶段 5 开放话题生成' },
 ]
 const username = computed(() => user.value?.username?.trim() || '伙伴 ' + route.params.userId)
 const tags = computed(() => parseProfileTags(profile.value?.tags))
@@ -149,6 +162,9 @@ const relationship = computed(() => {
   return 'none'
 })
 const groupRelation = computed(() => partners.value.find(item => String(item.partnerUserId) === String(route.params.userId)))
+const canApplyIcebreaker = computed(() => !loading.value && !!user.value && !isSelf.value
+  && !sending.value && !relationshipLoading.value && !relationshipError.value && relationship.value === 'none'
+  && (!profileIcebreakerTarget.value || String(profileIcebreakerTarget.value.userId) === String(route.params.userId)))
 const fieldText = value => profileError.value ? '暂未获取' : value?.trim() || '暂未填写'
 let loadVersion = 0
 
@@ -167,6 +183,8 @@ const loadRelationships = async (version) => {
 const loadDetail = async () => {
   const version = ++loadVersion
   const targetId = String(route.params.userId)
+  profileIcebreakerVisible.value = false
+  profileIcebreakerTarget.value = null
   loading.value = true
   pageError.value = ''
   profileError.value = ''
@@ -203,18 +221,46 @@ const loadDetail = async () => {
   loading.value = false
 }
 
-const handleInvite = () => {
+const openProfileIcebreaker = () => {
+  if (isSelf.value || !user.value || loading.value || sending.value) return
+  const matchType = groupRelation.value?.matchType || route.query.matchType
+  profileIcebreakerTarget.value = {
+    userId: user.value.id,
+    matchType: matchTypes.some(type => type.value === matchType) ? matchType : 'friend',
+  }
+  profileIcebreakerVisible.value = true
+}
+
+const generateProfileIcebreaker = signal => generateIcebreaker(
+  profileIcebreakerTarget.value.userId, profileIcebreakerTarget.value.matchType, signal,
+)
+
+const applyProfileIcebreaker = async (text) => {
+  if (!canApplyIcebreaker.value || typeof text !== 'string' || !text.trim()) return
+  const targetUserId = profileIcebreakerTarget.value?.userId
+  profileIcebreakerVisible.value = false
+  await nextTick()
+  if (String(targetUserId) === String(route.params.userId) && canApplyIcebreaker.value) handleInvite(text)
+}
+
+const handleInvite = (initialMessage = '') => {
+  if (isSelf.value || !user.value || loading.value || sending.value || relationshipLoading.value
+    || relationship.value === 'matched' || relationship.value === 'sent') return
   if (relationship.value === 'received') {
     router.push('/partners?tab=received')
     return
   }
-  inviteError.value = ''
-  inviteMessage.value = ''
+  inviteError.value = initialMessage.length > 200 ? '生成的开场白超过 200 个字符，请编辑缩短后再确认发送。' : ''
+  inviteMessage.value = initialMessage
   showInvite.value = true
 }
 
 const submitInvite = async () => {
-  if (sending.value || isSelf.value || !user.value || relationship.value !== 'none') return
+  if (sending.value || isSelf.value || !user.value || relationshipLoading.value || relationship.value !== 'none') return
+  if (inviteMessage.value.length > 200) {
+    inviteError.value = '邀请留言最多 200 个字符，请修改后再发送。'
+    return
+  }
   sending.value = true
   inviteError.value = ''
   const targetId = user.value.id
@@ -258,9 +304,11 @@ dd { margin: 0; color: #e2e8f0; white-space: pre-wrap; overflow-wrap: anywhere; 
 .interaction-panel p, .future-actions > p { color: #a9bad1; font-size: 13px; line-height: 1.8; }
 .interaction-panel a { display: inline-block; font-size: 13px; margin-top: 20px; }
 .interaction-panel .relationship-note { font-size: 12px; color: #d4bf99; margin-bottom: 0; }
-.future-action { display: flex; align-items: center; gap: 14px; padding: 10px 0; }
-.future-action .el-button { min-width: 105px; background: #243249; color: #b0bfd3; border-color: #33445f; }
-.future-action small { color: #91a5bf; font-size: 11px; line-height: 1.6; }
+.icebreaker-action { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding-top: 18px; }
+.icebreaker-btn { background: #15354c; color: #7dd3fc; border-color: #315e78; }
+.icebreaker-btn:not(:disabled):hover { background: #1d455e; color: #e0f2fe; border-color: #38bdf8; }
+.icebreaker-btn i { margin-right: 8px; }
+.icebreaker-action small { color: #91a5bf; font-size: 12px; line-height: 1.8; }
 .profile-notice { padding: 14px; border: 1px solid #455064; border-radius: 8px; color: #dac69e; background: #2c3038; font-size: 13px; line-height: 1.8; }
 .profile-notice p { margin-top: 0; }
 .error-panel { text-align: center; padding: 60px 24px; }
@@ -268,6 +316,7 @@ dd { margin: 0; color: #e2e8f0; white-space: pre-wrap; overflow-wrap: anywhere; 
 .error-panel h1 { font-size: 24px; }
 .error-panel p { color: #a9bad1; margin-bottom: 24px; font-size: 14px; }
 .invite-description { margin-top: 0; line-height: 1.8; }
+.invite-confirmation { color: #91a5bf; font-size: 13px; line-height: 1.8; }
 .invite-error { color: #d64646; font-size: 13px; line-height: 1.8; }
 .profile-detail a:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 4px; }
 @media (max-width: 1000px) { .detail-grid { grid-template-columns: minmax(0, 1fr); } }
