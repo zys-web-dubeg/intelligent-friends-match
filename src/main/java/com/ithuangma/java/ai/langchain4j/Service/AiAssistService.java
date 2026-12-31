@@ -30,6 +30,7 @@ import dev.langchain4j.model.chat.ChatLanguageModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
 import dev.langchain4j.model.chat.request.ChatRequestParameters;
 import dev.langchain4j.model.chat.response.ChatResponse;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -85,6 +86,12 @@ public class AiAssistService {
     private final ObjectMapper json;
     private final Set<Long> generatingUsers = ConcurrentHashMap.newKeySet();
 
+    @Autowired
+    private ContentSafetyService contentSafetyService;
+
+    @Autowired
+    private UserSafetyService userSafetyService;
+
     public AiAssistService(@Qualifier("qwenChatModel") ChatLanguageModel chatModel,
                            UserProfileService profiles, MultiDimensionMatcher matcher,
                            TeamCollaborationAccess access, TeamProfileMapper teams,
@@ -104,6 +111,7 @@ public class AiAssistService {
 
     public AiGeneratedContent partnerReason(Long userId, Long targetUserId, PartnerRequest body) {
         String matchType = validatePartner(userId, targetUserId, body);
+        userSafetyService.requireInteraction(userId, targetUserId);
         return generateFor(userId, () -> {
             PartnerFacts facts = loadPartner(userId, targetUserId, matchType);
             JsonNode generated = generateJson("生成伙伴推荐理由。返回JSON字段commonInterests、similarities、"
@@ -123,6 +131,7 @@ public class AiAssistService {
 
     public AiGeneratedContent partnerIcebreaker(Long userId, Long targetUserId, PartnerRequest body) {
         String matchType = validatePartner(userId, targetUserId, body);
+        userSafetyService.requireInteraction(userId, targetUserId);
         return generateFor(userId, () -> {
             PartnerFacts facts = loadPartner(userId, targetUserId, matchType);
             JsonNode generated = generateJson("生成低压力、尊重边界的破冰草稿。返回JSON："
@@ -189,7 +198,7 @@ public class AiAssistService {
             throw error(ErrorCode.PARAMS_ERROR, "请填写团队计划目标");
         }
         requireLength(body.goal(), 500, "团队计划目标");
-        String goal = plain(body.goal(), 500);
+        String goal = input(body.goal(), 500, "ai_assist.goal");
         if (goal.isBlank()) {
             throw error(ErrorCode.PARAMS_ERROR, "团队计划目标不能为空");
         }
@@ -282,7 +291,7 @@ public class AiAssistService {
         if (identities != null) {
             for (User identity : identities) {
                 if (identity != null && roles.containsKey(identity.getId())) {
-                    String name = plain(identity.getUsername(), 60).replace('\n', ' ');
+                    String name = contextText(identity.getUsername(), 60, "ai_assist.member").replace('\n', ' ');
                     if (!name.isBlank()) {
                         names.put(identity.getId(), name);
                     }
@@ -319,7 +328,7 @@ public class AiAssistService {
                     if (sender == null) {
                         continue;
                     }
-                    String text = plain(message.getContent(), 800);
+                    String text = contextText(message.getContent(), 800, "ai_assist.history");
                     if (!text.isBlank()) {
                         history.add(new MessageFacts(sender.memberRef(), sender.displayName(), text));
                     }
@@ -327,8 +336,8 @@ public class AiAssistService {
             }
         }
         Map<String, Object> context = new LinkedHashMap<>();
-        context.put("team", Map.of("name", plain(team.getName(), 100),
-                "description", plain(team.getPersonalityConstraint(), 1000)));
+        context.put("team", Map.of("name", contextText(team.getName(), 100, "ai_assist.team_name"),
+                "description", contextText(team.getPersonalityConstraint(), 1000, "ai_assist.team_description")));
         context.put("members", List.copyOf(roster.values()));
         context.put("messages", List.copyOf(history));
         context.put("messageCount", history.size());
@@ -461,12 +470,12 @@ public class AiAssistService {
 
     private Map<String, String> profileContext(ProfileDraft profile) {
         Map<String, String> fields = new LinkedHashMap<>();
-        fields.put("mbtiType", plain(profile.mbtiType(), 16));
-        fields.put("tags", plain(profile.tags(), 1000));
-        fields.put("interests", plain(profile.interests(), 1000));
-        fields.put("preferences", plain(profile.preferences(), 1000));
-        fields.put("personalityTraits", plain(profile.personalityTraits(), 1000));
-        fields.put("communicationStyle", plain(profile.communicationStyle(), 500));
+        fields.put("mbtiType", input(profile.mbtiType(), 16, "ai_assist.profile_mbti"));
+        fields.put("tags", input(profile.tags(), 1000, "ai_assist.profile_tags"));
+        fields.put("interests", input(profile.interests(), 1000, "ai_assist.profile_interests"));
+        fields.put("preferences", input(profile.preferences(), 1000, "ai_assist.profile_preferences"));
+        fields.put("personalityTraits", input(profile.personalityTraits(), 1000, "ai_assist.profile_personality"));
+        fields.put("communicationStyle", input(profile.communicationStyle(), 500, "ai_assist.profile_communication"));
         return fields;
     }
 
@@ -504,10 +513,10 @@ public class AiAssistService {
     private String field(JsonNode source, String name, String fallback, int limit) {
         JsonNode value = source == null ? null : source.get(name);
         if (value == null || !value.isTextual()) {
-            return plain(fallback, limit);
+            return generated(fallback, limit);
         }
-        String clean = plain(value.textValue(), limit);
-        return clean.isBlank() ? plain(fallback, limit) : clean;
+        String clean = generated(value.textValue(), limit);
+        return clean.isBlank() ? generated(fallback, limit) : clean;
     }
 
     private List<String> textItems(JsonNode source, int maximum, int itemLimit) {
@@ -518,7 +527,7 @@ public class AiAssistService {
                     break;
                 }
                 if (item.isTextual()) {
-                    String value = plain(item.textValue(), itemLimit);
+                    String value = generated(item.textValue(), itemLimit);
                     if (!value.isBlank()) {
                         values.add(value);
                     }
@@ -548,8 +557,21 @@ public class AiAssistService {
 
     private AiGeneratedContent result(String title, String content, String opening, Double matchScore,
                                        Map<String, Double> dimensionScores, Integer messageCount) {
-        return new AiGeneratedContent(plain(title, 60), plain(content, MAX_CONTENT),
-                opening == null ? null : plain(opening, 160), matchScore, dimensionScores, messageCount);
+        return new AiGeneratedContent(generated(title, 60), generated(content, MAX_CONTENT),
+                opening == null ? null : generated(opening, 160), matchScore, dimensionScores, messageCount);
+    }
+
+    private String input(String text, int maximum, String scene) {
+        return contentSafetyService.filter(plain(contentSafetyService.filter(text, scene), maximum), scene);
+    }
+
+    private String contextText(String text, int maximum, String scene) {
+        return contentSafetyService.filterGenerated(
+                plain(contentSafetyService.filterGenerated(text, scene), maximum), scene);
+    }
+
+    private String generated(String text, int maximum) {
+        return contextText(text, maximum, "ai_assist.output");
     }
 
     private String plain(String text, int maximum) {
@@ -604,7 +626,7 @@ public class AiAssistService {
     }
 
     private BusinessException error(ErrorCode code, String message) {
-        return new BusinessException(code, message);
+        return new BusinessException(message, code.getCode(), message);
     }
 
     private record PartnerFacts(Map<String, Object> context, double score, Map<String, Double> dimensions,

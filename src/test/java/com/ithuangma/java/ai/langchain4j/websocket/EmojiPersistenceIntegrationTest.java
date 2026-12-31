@@ -1,6 +1,9 @@
 package com.ithuangma.java.ai.langchain4j.websocket;
 
 import com.ithuangma.java.ai.langchain4j.Controller.ChatHistoryController;
+import com.ithuangma.java.ai.langchain4j.Service.AccountSecurityService;
+import com.ithuangma.java.ai.langchain4j.Service.ContentSafetyService;
+import com.ithuangma.java.ai.langchain4j.Service.TeamCollaborationAccess;
 import com.ithuangma.java.ai.langchain4j.Service.UserPresenceService;
 import com.ithuangma.java.ai.langchain4j.Story.ChatSession;
 import com.ithuangma.java.ai.langchain4j.Story.MongoChatMemoryStory;
@@ -39,14 +42,14 @@ class EmojiPersistenceIntegrationTest {
             MongoTemplate mongo = new MongoTemplate(client, database);
             try {
                 mongo.getCollection("chat_sessions").insertMany(List.of(
-                        new Document("_id", "legacy-missing"),
-                        new Document("_id", "legacy-null").append("messages", null).append("participants", null)));
-                for (String teamId : List.of("legacy-missing", "legacy-null")) {
+                        new Document("_id", "6401"),
+                        new Document("_id", "6402").append("messages", null).append("participants", null)));
+                for (String teamId : List.of("6401", "6402")) {
                     Session session = mock(Session.class);
                     when(session.getId()).thenReturn(teamId);
                     when(session.getQueryString()).thenReturn("token=" + JwtUtils.generateToken(8L, "验收用户"));
                     when(session.getBasicRemote()).thenReturn(mock(RemoteEndpoint.Basic.class));
-                    TeamChatWebSocket socket = new TeamChatWebSocket(mongo, mock(TeamAiTriggerPolicy.class),
+                    TeamChatWebSocket socket = socket(mongo, mock(TeamAiTriggerPolicy.class),
                             mock(UserPresenceService.class));
                     socket.onOpen(session, teamId, "8");
                     try {
@@ -80,7 +83,7 @@ class EmojiPersistenceIntegrationTest {
             ApplicationContext context = mock(ApplicationContext.class);
             when(context.getBean(TeamChatAssistant.class)).thenReturn(assistant);
             ReflectionTestUtils.setField(SpringContextUtil.class, "applicationContext", context);
-            when(assistant.generateTeamReply("team-ai-integration", "8", "AI助手，安排计划😀"))
+            when(assistant.generateTeamReply("6403", "8", "AI助手，安排计划😀"))
                     .thenAnswer(invocation -> {
                         started.countDown();
                         if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("Test generation timed out");
@@ -96,23 +99,24 @@ class EmojiPersistenceIntegrationTest {
                 if (event.contains("AI_THINKING") && event.contains("false")) finished.countDown();
                 return null;
             }).when(remote).sendText(anyString());
-            TeamChatWebSocket socket = new TeamChatWebSocket(mongo, new TeamAiTriggerPolicy(), mock(UserPresenceService.class));
-            socket.onOpen(session, "team-ai-integration", "8");
+            TeamChatWebSocket socket = socket(mongo, new TeamAiTriggerPolicy(), mock(UserPresenceService.class));
+            socket.onOpen(session, "6403", "8");
             try {
                 socket.onMessage("{\"type\":\"MESSAGE\",\"content\":\"AI助手，安排计划😀\"}", session);
                 assertTrue(started.await(5, TimeUnit.SECONDS));
                 socket.onMessage("{\"type\":\"MESSAGE\",\"content\":\"我周五有空👍\"}", session);
                 release.countDown();
                 assertTrue(finished.await(5, TimeUnit.SECONDS));
-                ChatSession stored = mongo.findById("team-ai-integration", ChatSession.class);
+                ChatSession stored = mongo.findById("6403", ChatSession.class);
                 assertNotNull(stored);
                 assertEquals(List.of("AI助手，安排计划😀", "我周五有空👍", "周五一起讨论🎉"),
                         stored.getMessages().stream().map(com.ithuangma.java.ai.langchain4j.Story.ChatMessage::getContent).toList());
                 assertEquals(List.of("8"), stored.getParticipants());
                 assertEquals("GROUP", stored.getType());
-                assertEquals("team-ai-integration", stored.getTeamId());
+                assertEquals("6403", stored.getTeamId());
                 MockMvcBuilders.standaloneSetup(historyController(mongo)).build()
-                        .perform(get("/api/v1/chat-history/team/team-ai-integration"))
+                        .perform(get("/api/v1/chat-history/team/6403").requestAttr("userId", 8L))
+                        .andExpect(jsonPath("$.code").value(200))
                         .andExpect(jsonPath("$.data[2].content").value("周五一起讨论🎉"))
                         .andExpect(jsonPath("$.data[2].senderType").value("AI"));
             } finally {
@@ -128,7 +132,16 @@ class EmojiPersistenceIntegrationTest {
     private ChatHistoryController historyController(MongoTemplate mongo) {
         ChatHistoryController controller = new ChatHistoryController();
         ReflectionTestUtils.setField(controller, "mongoTemplate", mongo);
+        ReflectionTestUtils.setField(controller, "teamAccess", mock(TeamCollaborationAccess.class));
         return controller;
+    }
+
+    private TeamChatWebSocket socket(MongoTemplate mongo, TeamAiTriggerPolicy triggerPolicy, UserPresenceService presence) {
+        ContentSafetyService contentSafety = mock(ContentSafetyService.class);
+        when(contentSafety.filter(anyString(), anyString())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(contentSafety.filterGenerated(anyString(), anyString())).thenAnswer(invocation -> invocation.getArgument(0));
+        return new TeamChatWebSocket(mongo, triggerPolicy, presence, mock(AccountSecurityService.class),
+                mock(TeamCollaborationAccess.class), contentSafety);
     }
 
     @Test
@@ -138,26 +151,25 @@ class EmojiPersistenceIntegrationTest {
             MongoTemplate mongo = new MongoTemplate(client, database);
             try {
                 UserPresenceService presence = mock(UserPresenceService.class);
-                TeamChatWebSocket socket = new TeamChatWebSocket(mongo, mock(TeamAiTriggerPolicy.class), presence);
+                TeamChatWebSocket socket = socket(mongo, mock(TeamAiTriggerPolicy.class), presence);
                 Session session = mock(Session.class);
                 when(session.getId()).thenReturn("phase2-integration");
                 when(session.getQueryString()).thenReturn("token=" + JwtUtils.generateToken(8L, "验收用户"));
                 when(session.getBasicRemote()).thenReturn(mock(RemoteEndpoint.Basic.class));
-                socket.onOpen(session, "phase2-emoji-team", "8");
+                socket.onOpen(session, "6404", "8");
                 try {
                     socket.onMessage("{\"type\":\"MESSAGE\",\"content\":\"一起学习😀🎉❤️\"}", session);
                     socket.onMessage("{\"type\":\"MESSAGE\",\"content\":\"👍👍👍\"}", session);
                 } finally {
                     socket.onClose();
                 }
-                ChatSession stored = mongo.findById("phase2-emoji-team", ChatSession.class);
+                ChatSession stored = mongo.findById("6404", ChatSession.class);
                 assertNotNull(stored);
                 assertEquals(List.of("一起学习😀🎉❤️", "👍👍👍"),
                         stored.getMessages().stream().map(com.ithuangma.java.ai.langchain4j.Story.ChatMessage::getContent).toList());
-                ChatHistoryController controller = new ChatHistoryController();
-                ReflectionTestUtils.setField(controller, "mongoTemplate", mongo);
-                MockMvcBuilders.standaloneSetup(controller).build()
-                        .perform(get("/api/v1/chat-history/team/phase2-emoji-team"))
+                MockMvcBuilders.standaloneSetup(historyController(mongo)).build()
+                        .perform(get("/api/v1/chat-history/team/6404").requestAttr("userId", 8L))
+                        .andExpect(jsonPath("$.code").value(200))
                         .andExpect(jsonPath("$.data[0].content").value("一起学习😀🎉❤️"))
                         .andExpect(jsonPath("$.data[1].content").value("👍👍👍"));
                 MongoChatMemoryStory memory = new MongoChatMemoryStory();

@@ -16,6 +16,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 
 class UserProfileSaveSecurityTest {
@@ -82,6 +84,22 @@ class UserProfileSaveSecurityTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"introduction\":\"" + "介".repeat(501) + "\"}"))
                 .andExpect(jsonPath("$.code").value(ErrorCode.PARAMS_ERROR.getCode()));
+        verifyNoInteractions(profiles);
+    }
+
+    @Test
+    void rejectsOtherUsersProfileEditsAndRecommendationsBeforeServiceCalls() throws Exception {
+        mvc.perform(put("/api/v1/user-profile/9/tags").requestAttr("userId", 8L)
+                        .contentType(MediaType.TEXT_PLAIN).content("阅读"))
+                .andExpect(jsonPath("$.code").value(ErrorCode.NO_AUTH.getCode()));
+        mvc.perform(put("/api/v1/user-profile/9/mbti").requestAttr("userId", 8L)
+                        .param("mbtiType", "INTJ"))
+                .andExpect(jsonPath("$.code").value(ErrorCode.NO_AUTH.getCode()));
+        mvc.perform(put("/api/v1/user-profile/9/avatar").requestAttr("userId", 8L)
+                        .contentType(MediaType.TEXT_PLAIN).content("https://example.com/avatar.png"))
+                .andExpect(jsonPath("$.code").value(ErrorCode.NO_AUTH.getCode()));
+        mvc.perform(get("/api/v1/user-profile/9/similar-users").requestAttr("userId", 8L))
+                .andExpect(jsonPath("$.code").value(ErrorCode.NO_AUTH.getCode()));
         verifyNoInteractions(profiles);
     }
 }

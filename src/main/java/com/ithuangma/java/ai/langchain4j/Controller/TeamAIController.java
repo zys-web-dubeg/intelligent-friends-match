@@ -1,59 +1,52 @@
 package com.ithuangma.java.ai.langchain4j.Controller;
 
-import com.ithuangma.java.ai.langchain4j.assistant.TeamChatAssistant;
-import com.ithuangma.java.ai.langchain4j.websocket.TeamChatWebSocket;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.web.bind.annotation.*;
+import com.ithuangma.java.ai.langchain4j.Bean.Result;
+import com.ithuangma.java.ai.langchain4j.Service.TeamCollaborationAccess;
+import com.ithuangma.java.ai.langchain4j.exception.BusinessException;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/v1/team-ai")
 public class TeamAIController {
+    private final TeamCollaborationAccess access;
 
-    @Autowired
-    private TeamChatAssistant teamChatAssistant;
+    public TeamAIController(TeamCollaborationAccess access) {
+        this.access = access;
+    }
 
-    /**
-     * AI助手在团队中回复消息
-     */
     @PostMapping("/reply/{teamId}/{userId}")
-    public String teamAiReply(@PathVariable String teamId, 
-                             @PathVariable String userId, 
-                             @RequestBody TeamMessageRequest request) {
-        String aiReply = teamChatAssistant.generateTeamReply(teamId, userId, request.getMessage());
-        
-        // 将AI回复通过WebSocket发送到团队
-        TeamChatWebSocket.sendAimessageToTeam(teamId, aiReply);
-        
-        return aiReply;
+    public Result<Void> teamAiReply(@PathVariable Long teamId, @PathVariable Long userId,
+                                    @RequestBody(required = false) TeamMessageRequest body, HttpServletRequest request) {
+        if (!(request.getAttribute("userId") instanceof Long currentUserId) || !currentUserId.equals(userId)) {
+            return Result.fail(403, "只能以当前登录身份发起请求");
+        }
+        return retiredEndpoint(teamId, currentUserId);
     }
 
-    /**
-     * AI主动加入团队对话（基于关键词或特定时机）
-     */
     @PostMapping("/join-conversation/{teamId}")
-    public String joinConversation(@PathVariable String teamId, 
-                                  @RequestParam(required = false) String topic) {
-        String aiReply = "大家好，我是AI助手，很高兴加入你们的讨论！";
-        if (topic != null && !topic.trim().isEmpty()) {
-            aiReply += "关于\"" + topic + "\"这个话题，我也有一些想法...";
+    public Result<Void> joinConversation(@PathVariable Long teamId, @RequestParam(required = false) String topic,
+                                         HttpServletRequest request) {
+        if (!(request.getAttribute("userId") instanceof Long userId)) {
+            return Result.fail(401, "请先登录");
         }
-        
-        // 将AI问候通过WebSocket发送到团队
-        TeamChatWebSocket.sendAimessageToTeam(teamId, aiReply);
-        
-        return aiReply;
+        return retiredEndpoint(teamId, userId);
     }
 
-    // 内部类用于处理请求
-    public static class TeamMessageRequest {
-        private String message;
-
-        public String getMessage() {
-            return message;
+    private Result<Void> retiredEndpoint(Long teamId, Long userId) {
+        try {
+            access.requireMember(teamId, userId);
+            return Result.fail(410, "请在队伍群聊中使用助手按钮开启对话");
+        } catch (BusinessException failure) {
+            return Result.fail(failure.getCode(), failure.getMessage());
         }
+    }
 
-        public void setMessage(String message) {
-            this.message = message;
-        }
+    public record TeamMessageRequest(String message) {
     }
 }

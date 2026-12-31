@@ -1,8 +1,11 @@
 package com.ithuangma.java.ai.langchain4j.Service;
 
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.ithuangma.java.ai.langchain4j.dto.PublicUserDto;
 import com.ithuangma.java.ai.langchain4j.entity.User;
+import com.ithuangma.java.ai.langchain4j.entity.UserPrivacySetting;
 import com.ithuangma.java.ai.langchain4j.mapper.UserMapper;
+import com.ithuangma.java.ai.langchain4j.mapper.UserPrivacySettingMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -18,16 +21,26 @@ import java.util.Set;
 @Slf4j
 public class UserPresenceService {
     private final UserMapper userMapper;
+    private final UserPrivacySettingMapper privacySettings;
     private final Clock clock;
     private final Map<Long, Set<String>> connections = new HashMap<>();
 
     @Autowired
+    public UserPresenceService(UserMapper userMapper, UserPrivacySettingMapper privacySettings) {
+        this(userMapper, privacySettings, Clock.systemDefaultZone());
+    }
+
     public UserPresenceService(UserMapper userMapper) {
-        this(userMapper, Clock.systemDefaultZone());
+        this(userMapper, null, Clock.systemDefaultZone());
     }
 
     UserPresenceService(UserMapper userMapper, Clock clock) {
+        this(userMapper, null, clock);
+    }
+
+    UserPresenceService(UserMapper userMapper, UserPrivacySettingMapper privacySettings, Clock clock) {
         this.userMapper = userMapper;
+        this.privacySettings = privacySettings;
         this.clock = clock;
     }
 
@@ -59,8 +72,12 @@ public class UserPresenceService {
         boolean online = connections.containsKey(user.getId())
                 || ("online".equals(user.getOnlineStatus()) && activeTime != null
                 && activeTime.isAfter(LocalDateTime.now(clock).minusMinutes(2)));
-        return new PublicUserDto(user.getId(), user.getUsername(), online ? "online" : "offline",
-                activeTime == null ? null : activeTime.atZone(clock.getZone()).toOffsetDateTime());
+        UserPrivacySetting setting = privacySettings == null ? null : privacySettings.selectOne(
+                new QueryWrapper<UserPrivacySetting>().eq("user_id", user.getId()));
+        boolean showOnline = setting == null || Boolean.TRUE.equals(setting.getShowOnlineStatus());
+        boolean showLastActive = setting == null || Boolean.TRUE.equals(setting.getShowLastActiveTime());
+        return new PublicUserDto(user.getId(), user.getUsername(), showOnline ? online ? "online" : "offline" : "hidden",
+                !showLastActive || activeTime == null ? null : activeTime.atZone(clock.getZone()).toOffsetDateTime());
     }
 
     private void writePresence(Long userId, String status) {

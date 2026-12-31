@@ -1,11 +1,22 @@
 import { onMounted, onUnmounted, readonly, ref } from 'vue'
 import { getToken } from '@/api/authService'
 import { getUnreadCount, markAllNotificationsRead, markNotificationRead } from '@/api/notificationService'
+import { registerSessionCleanup } from '@/utils/session'
 
 const unreadCount = ref(0)
 const notificationVersion = ref(0)
 let currentToken = null
 let refreshVersion = 0
+const pollingTimers = new Set()
+
+registerSessionCleanup(() => {
+  pollingTimers.forEach(timer => window.clearInterval(timer))
+  pollingTimers.clear()
+  currentToken = null
+  refreshVersion += 1
+  unreadCount.value = 0
+  notificationVersion.value += 1
+})
 
 const syncIdentity = () => {
   const token = getToken()
@@ -39,8 +50,9 @@ export const useNotifications = (poll = false) => {
       timer = window.setInterval(() => {
         if (document.visibilityState === 'visible') refreshNotifications()
       }, 30000)
+      pollingTimers.add(timer)
     })
-    onUnmounted(() => window.clearInterval(timer))
+    onUnmounted(() => { window.clearInterval(timer); pollingTimers.delete(timer) })
   }
 
   const markRead = async (notification) => {

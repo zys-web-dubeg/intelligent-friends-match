@@ -1,6 +1,7 @@
 package com.ithuangma.java.ai.langchain4j.Service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ithuangma.java.ai.langchain4j.Config.ContentSafetyProperties;
 import com.ithuangma.java.ai.langchain4j.Story.ChatMessage;
 import com.ithuangma.java.ai.langchain4j.Story.ChatSession;
 import com.ithuangma.java.ai.langchain4j.common.ErrorCode;
@@ -31,6 +32,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 import java.util.Map;
@@ -55,6 +57,9 @@ class AiAssistServiceTest {
     void setUp() {
         service = new AiAssistService(model, profiles, matcher, access, teams, members, users, mongo,
                 new ObjectMapper());
+        ReflectionTestUtils.setField(service, "contentSafetyService",
+                new ContentSafetyService(new ContentSafetyProperties()));
+        ReflectionTestUtils.setField(service, "userSafetyService", mock(UserSafetyService.class));
     }
 
     @Test

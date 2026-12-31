@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.ithuangma.java.ai.langchain4j.Service.NotificationService;
 import com.ithuangma.java.ai.langchain4j.Service.PartnerMatchingService;
+import com.ithuangma.java.ai.langchain4j.Service.UserSafetyService;
+import com.ithuangma.java.ai.langchain4j.Service.ContentSafetyService;
 import com.ithuangma.java.ai.langchain4j.common.ErrorCode;
 import com.ithuangma.java.ai.langchain4j.entity.FriendGroupMember;
 import com.ithuangma.java.ai.langchain4j.entity.PairRelation;
@@ -58,6 +60,12 @@ public class PartnerMatchingServiceImpl implements PartnerMatchingService {
     @Autowired
     private EmbeddingStore<TextSegment> embeddingStore;
 
+    @Autowired
+    private UserSafetyService userSafetyService;
+
+    @Autowired
+    private ContentSafetyService contentSafetyService;
+
     @Override
     public List<PartnerCandidate> findPotentialPartners(Long userId, String matchType, int limit) {
         UserProfile myProfile = userProfileMapper.selectOne(
@@ -69,6 +77,7 @@ public class PartnerMatchingServiceImpl implements PartnerMatchingService {
 
         // 1. 获取已有关联的用户ID（排除已有关系的用户）
         Set<Long> excludedUserIds = getRelatedUserIds(userId);
+        excludedUserIds.addAll(userSafetyService.blockedUserIds(userId));
 
         // 2. 用向量搜索获取候选（快速预筛）
         String profileDesc = buildPartnerQueryText(myProfile);
@@ -97,6 +106,7 @@ public class PartnerMatchingServiceImpl implements PartnerMatchingService {
                 .distinct()
                 .collect(Collectors.toList());
 
+        candidateIds = userSafetyService.eligibleRecommendationIds(userId, candidateIds);
         if (candidateIds.isEmpty()) return List.of();
 
         // 4. 获取完整用户画像，多维评分排序
@@ -140,6 +150,8 @@ public class PartnerMatchingServiceImpl implements PartnerMatchingService {
         }
 
         lockRequestParticipants(fromUserId, toUserId);
+        userSafetyService.requireMatch(fromUserId, toUserId);
+        message = contentSafetyService.filter(message, "matching-request");
         List<PairRelation> relations = findRelationsBetween(fromUserId, toUserId);
         if (relations.stream().anyMatch(relation -> "accepted".equals(relation.getStatus()))) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "你们已经是伙伴了，无需重复邀请");
@@ -241,6 +253,7 @@ public class PartnerMatchingServiceImpl implements PartnerMatchingService {
         if (!userId.equals(relation.getToUserId())) {
             throw new BusinessException(ErrorCode.NO_AUTH, "只能接受发给自己的匹配请求");
         }
+        userSafetyService.requireMatch(relation.getFromUserId(), relation.getToUserId());
         if (findRelationsBetween(relation.getFromUserId(), relation.getToUserId()).stream()
                 .anyMatch(existing -> !existing.getId().equals(relation.getId())
                         && ("accepted".equals(existing.getStatus()) || "blocked".equals(existing.getStatus())))) {

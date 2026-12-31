@@ -3,6 +3,8 @@ package com.ithuangma.java.ai.langchain4j.assistant;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
+import com.ithuangma.java.ai.langchain4j.Config.ContentSafetyProperties;
+import com.ithuangma.java.ai.langchain4j.Service.ContentSafetyService;
 import com.ithuangma.java.ai.langchain4j.Service.Impl.TeamServiceImpl;
 import com.ithuangma.java.ai.langchain4j.Service.Impl.UserServiceImpl;
 import com.ithuangma.java.ai.langchain4j.Service.UserPresenceService;
@@ -70,6 +72,8 @@ class TeamChatFactsIntegrationTest {
                 ReflectionTestUtils.setField(userService, "baseMapper", users);
                 ChatLanguageModel model = mock(ChatLanguageModel.class);
                 TeamChatAssistant assistant = new TeamChatAssistant();
+                ReflectionTestUtils.setField(assistant, "contentSafetyService",
+                        new ContentSafetyService(new ContentSafetyProperties()));
                 ReflectionTestUtils.setField(assistant, "teamService", teamService);
                 ReflectionTestUtils.setField(assistant, "userService", userService);
                 ReflectionTestUtils.setField(assistant, "mongoTemplate", mock(MongoTemplate.class));

@@ -1,5 +1,7 @@
 import { onMounted, onUnmounted, ref, toValue, watch } from 'vue'
 import { getUsersBatch } from '@/api/userService'
+import { getToken } from '@/api/authService'
+import { registerSessionCleanup } from '@/utils/session'
 
 export const useUserPresence = (userIds) => {
   const users = ref({})
@@ -11,13 +13,14 @@ export const useUserPresence = (userIds) => {
   const refresh = async () => {
     const key = idsKey()
     const version = ++requestVersion
-    if (!key) {
+    const token = getToken()
+    if (disposed || !token || !key) {
       users.value = {}
       return
     }
     try {
       const response = await getUsersBatch(key.split(',').map(Number))
-      if (!disposed && version === requestVersion) {
+      if (!disposed && version === requestVersion && token === getToken()) {
         users.value = Object.fromEntries((response.data || []).map(user => [user.id, user]))
       }
     } catch {
@@ -26,6 +29,12 @@ export const useUserPresence = (userIds) => {
   }
 
   watch(idsKey, refresh, { immediate: true })
+  const unregisterCleanup = registerSessionCleanup(() => {
+    disposed = true
+    requestVersion += 1
+    window.clearInterval(timer)
+    users.value = {}
+  })
   onMounted(() => {
     timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') refresh()
@@ -35,6 +44,7 @@ export const useUserPresence = (userIds) => {
     disposed = true
     requestVersion++
     window.clearInterval(timer)
+    unregisterCleanup()
   })
   return { presenceUsers: users, refreshPresence: refresh }
 }

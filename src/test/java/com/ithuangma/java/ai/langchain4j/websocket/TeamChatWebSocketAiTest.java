@@ -2,6 +2,9 @@ package com.ithuangma.java.ai.langchain4j.websocket;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ithuangma.java.ai.langchain4j.Service.AccountSecurityService;
+import com.ithuangma.java.ai.langchain4j.Service.ContentSafetyService;
+import com.ithuangma.java.ai.langchain4j.Service.TeamCollaborationAccess;
 import com.ithuangma.java.ai.langchain4j.Service.UserPresenceService;
 import com.ithuangma.java.ai.langchain4j.Story.ChatMessage;
 import com.ithuangma.java.ai.langchain4j.Story.ChatSession;
@@ -35,15 +38,20 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class TeamChatWebSocketAiTest {
-    private static final String TEAM = "ai-regression-team";
+    private static final String TEAM = "6301";
     private final ObjectMapper mapper = new ObjectMapper();
     private final MongoTemplate mongo = mock(MongoTemplate.class);
     private final TeamChatAssistant assistant = mock(TeamChatAssistant.class);
+    private final AccountSecurityService accounts = mock(AccountSecurityService.class);
+    private final TeamCollaborationAccess access = mock(TeamCollaborationAccess.class);
+    private final ContentSafetyService contentSafety = mock(ContentSafetyService.class);
     private final List<Client> clients = new ArrayList<>();
     private ApplicationContext originalContext;
 
     @BeforeEach
     void setUp() {
+        when(contentSafety.filter(anyString(), anyString())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(contentSafety.filterGenerated(anyString(), anyString())).thenAnswer(invocation -> invocation.getArgument(0));
         originalContext = (ApplicationContext) ReflectionTestUtils.getField(SpringContextUtil.class, "applicationContext");
         ApplicationContext context = mock(ApplicationContext.class);
         when(context.getBean(TeamChatAssistant.class)).thenReturn(assistant);
@@ -174,7 +182,7 @@ class TeamChatWebSocketAiTest {
     void activeConversationDoesNotStartAiForOtherMembersOrOtherTeams() throws Exception {
         Client sender = client(8L);
         Client member = client(9L);
-        Client otherTeam = client(TEAM + "-other", 8L);
+        Client otherTeam = client("6302", 8L);
         when(assistant.generateTeamReply(anyString(), anyString(), anyString())).thenReturn("好的");
         sender.send("MESSAGE", "@AI 安排计划");
         assertTrue(sender.finished.await(5, TimeUnit.SECONDS));
@@ -324,7 +332,8 @@ class TeamChatWebSocketAiTest {
             }
             return null;
         }).when(remote).sendText(anyString());
-        client.socket = new TeamChatWebSocket(mongo, new TeamAiTriggerPolicy(), mock(UserPresenceService.class));
+        client.socket = new TeamChatWebSocket(mongo, new TeamAiTriggerPolicy(), mock(UserPresenceService.class),
+                accounts, access, contentSafety);
         clients.add(client);
         client.socket.onOpen(client.session, teamId, String.valueOf(userId));
         return client;

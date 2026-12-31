@@ -1,5 +1,6 @@
 import apiClient from './httpClient'
 import { getUser, getToken } from './authService'
+import { registerSessionCleanup } from '@/utils/session'
 
 const getUserId = () => {
   const user = getUser()
@@ -99,6 +100,11 @@ export const chatWithPartnerAgent = (memoryId, message) => {
   const token = getToken()
 
   const xhr = new XMLHttpRequest()
+  const unregisterCleanup = registerSessionCleanup(() => {
+    finished = true
+    xhr.abort()
+    unregisterCleanup()
+  })
   let lastIndex = 0
   let eventBuffer = ''
   let finished = false
@@ -190,6 +196,7 @@ export const chatWithPartnerAgent = (memoryId, message) => {
 
   xhr.onerror = () => fail('网络连接失败，请检查网络后重试')
   xhr.ontimeout = () => fail('AI回复超时，请稍后重试')
+  xhr.onloadend = unregisterCleanup
 
   xhr.send(JSON.stringify({ memoryId, message, userId }))
 

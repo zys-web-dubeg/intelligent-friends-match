@@ -16,5 +16,5 @@ import static dev.langchain4j.service.spring.AiServiceWiringMode.EXPLICIT;
         contentRetriever = "contentRetrieverLove")
 public interface LoveAgent {
     @SystemMessage(fromResource = "love-prompt-template.txt")
-    Flux<String> chat(@MemoryId Long memoryId, @UserMessage String message);
+    Flux<String> chat(@MemoryId String memoryId, @UserMessage String message);
 }

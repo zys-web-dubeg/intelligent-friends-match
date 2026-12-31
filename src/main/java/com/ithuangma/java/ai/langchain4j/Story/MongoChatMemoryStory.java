@@ -18,11 +18,16 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 
 @Component
 public class MongoChatMemoryStory implements ChatMemoryStore {
+    private static final Pattern PRIVATE_MEMORY_ID = Pattern.compile(
+            "(learning|love|shopping|xiaozhi|partner):([1-9][0-9]{0,18}):(0|[1-9][0-9]{0,18})");
+
     @Autowired
     private MongoTemplate mongoTemplate;
 
@@ -162,6 +167,37 @@ public class MongoChatMemoryStory implements ChatMemoryStore {
                 .set("lastActiveTime", new java.util.Date())
                 .set("sessionId", memoryId.toString());
 
+        if (!applyNamespacedIdentity(memoryId.toString(), update)) {
+            applyRequestIdentity(update);
+        }
+        mongoTemplate.upsert(query, update, ChatSession.class);
+    }
+
+    private boolean applyNamespacedIdentity(String memoryId, Update update) {
+        Matcher identity = PRIVATE_MEMORY_ID.matcher(memoryId);
+        if (!identity.matches()) {
+            return false;
+        }
+        try {
+            Long.parseLong(identity.group(2));
+            Long.parseLong(identity.group(3));
+        } catch (NumberFormatException exception) {
+            return false;
+        }
+        String assistantId = switch (identity.group(1)) {
+            case "learning" -> "learning";
+            case "love" -> "tuzhixing";
+            case "shopping" -> "yangnan";
+            case "xiaozhi" -> "zhangzhikang";
+            default -> "partner_matching";
+        };
+        update.set("userId", identity.group(2))
+                .set("aiId", assistantId)
+                .set("type", "PRIVATE");
+        return true;
+    }
+
+    private void applyRequestIdentity(Update update) {
         // 从当前请求上下文中获�?userId �?aiId（私聊会话）
         try {
             ServletRequestAttributes attributes = (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
@@ -187,7 +223,6 @@ public class MongoChatMemoryStory implements ChatMemoryStore {
             // �?HTTP 请求上下文（如后台任务），忽�?
         }
 
-        mongoTemplate.upsert(query, update, ChatSession.class);
     }
 
     @Override

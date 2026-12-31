@@ -1,5 +1,7 @@
 package com.ithuangma.java.ai.langchain4j.assistant;
 
+import com.ithuangma.java.ai.langchain4j.Config.ContentSafetyProperties;
+import com.ithuangma.java.ai.langchain4j.Service.ContentSafetyService;
 import com.ithuangma.java.ai.langchain4j.Service.TeamService;
 import com.ithuangma.java.ai.langchain4j.Service.UserService;
 import com.ithuangma.java.ai.langchain4j.Story.ChatMessage;
@@ -204,6 +206,8 @@ class TeamChatAssistantTest {
 
     private TeamChatAssistant assistant(MongoTemplate mongo, ChatLanguageModel model) {
         TeamChatAssistant assistant = new TeamChatAssistant();
+        ReflectionTestUtils.setField(assistant, "contentSafetyService",
+                new ContentSafetyService(new ContentSafetyProperties()));
         ReflectionTestUtils.setField(assistant, "mongoTemplate", mongo);
         ReflectionTestUtils.setField(assistant, "chatModel", model);
         ReflectionTestUtils.setField(assistant, "modelName", "configured-team-model");

@@ -13,6 +13,7 @@ import com.ithuangma.java.ai.langchain4j.util.JwtUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.*;
 
 import javax.imageio.ImageIO;
@@ -77,7 +78,7 @@ public class UserController {
         if (user == null) {
             return Result.fail(401, "用户名或密码错误");
         }
-        String token = JwtUtils.generateToken(user.getId(), user.getUsername());
+        String token = JwtUtils.generateToken(user.getId(), user.getUsername(), user.getTokenVersion());
         Map<String, Object> data = new HashMap<>();
         data.put("token", token);
         data.put("user", user);
@@ -112,7 +113,8 @@ public class UserController {
             // 使用MyBatis-Plus的in查询
             List<User> users = userService.list(new LambdaQueryWrapper<User>()
                     .in(User::getId, userIds));
-            return Result.ok(users.stream().map(userPresenceService::toPublicUser).toList());
+            return Result.ok(users.stream().filter(user -> "active".equals(user.getAccountStatus()))
+                    .map(userPresenceService::toPublicUser).toList());
         } catch (Exception e) {
             return Result.fail(500, "获取用户信息失败");
         }
@@ -122,7 +124,8 @@ public class UserController {
     public Result<List<PublicUserDto>> getAllUsers() {
         try {
             List<User> users = userService.list();
-            return Result.ok(users.stream().map(userPresenceService::toPublicUser).toList());
+            return Result.ok(users.stream().filter(user -> "active".equals(user.getAccountStatus()))
+                    .map(userPresenceService::toPublicUser).toList());
         } catch (Exception e) {
             return Result.fail(500, "获取用户列表失败");
         }
@@ -136,13 +139,18 @@ public class UserController {
         }
         try {
             User user = userService.getById(userId);
-            if (user == null) {
+            if (user == null || !"active".equals(user.getAccountStatus())) {
                 return Result.fail(404, "用户不存在");
             }
             return Result.ok(userPresenceService.toPublicUser(user));
         } catch (Exception exception) {
             return Result.fail(500, "获取用户信息失败");
         }
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public Result<Void> invalidRequest() {
+        return Result.fail(400, "请求参数格式错误");
     }
 
     private String generateCaptcha() {

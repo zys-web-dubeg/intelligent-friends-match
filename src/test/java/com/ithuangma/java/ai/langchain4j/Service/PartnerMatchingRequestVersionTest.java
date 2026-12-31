@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -36,6 +37,8 @@ class PartnerMatchingRequestVersionTest {
     private PairRelationMapper pairRelationMapper;
     private UserMapper userMapper;
     private NotificationService notifications;
+    private UserSafetyService safety;
+    private ContentSafetyService contentSafety;
     private PairRelation relation;
 
     @BeforeEach
@@ -43,10 +46,15 @@ class PartnerMatchingRequestVersionTest {
         pairRelationMapper = mock(PairRelationMapper.class);
         userMapper = mock(UserMapper.class);
         notifications = mock(NotificationService.class);
+        safety = mock(UserSafetyService.class);
+        contentSafety = mock(ContentSafetyService.class);
         service = new PartnerMatchingServiceImpl();
         ReflectionTestUtils.setField(service, "pairRelationMapper", pairRelationMapper);
         ReflectionTestUtils.setField(service, "userMapper", userMapper);
         ReflectionTestUtils.setField(service, "notificationService", notifications);
+        ReflectionTestUtils.setField(service, "userSafetyService", safety);
+        ReflectionTestUtils.setField(service, "contentSafetyService", contentSafety);
+        when(contentSafety.filter(any(), anyString())).thenAnswer(invocation -> invocation.getArgument(0));
         relation = request("pending", 1L);
         when(pairRelationMapper.selectById(10L)).thenReturn(relation);
         when(pairRelationMapper.selectOne(any())).thenReturn(relation);
@@ -70,6 +78,41 @@ class PartnerMatchingRequestVersionTest {
         verify(pairRelationMapper).insert(created);
         verify(notifications).createNotification(eq(2L), eq(NotificationService.MATCH_REQUEST),
                 anyString(), anyString(), eq("match_request"), eq(11L));
+    }
+
+    @Test
+    void blockedOrPrivateTargetsCannotReceiveARequestOrNotification() {
+        doThrow(new BusinessException("当前无法匹配", ErrorCode.FORBIDDEN.getCode(), ""))
+                .when(safety).requireMatch(1L, 2L);
+
+        assertCode(ErrorCode.FORBIDDEN, () -> service.sendRequest(1L, 2L, "你好"));
+
+        verify(pairRelationMapper, never()).insert(any(PairRelation.class));
+        verify(pairRelationMapper, never()).update(isNull(PairRelation.class), any(UpdateWrapper.class));
+        verifyNoInteractions(notifications);
+    }
+
+    @Test
+    void blockingAfterARequestPreventsItsAcceptanceWithoutDeletingHistory() {
+        doThrow(new BusinessException("当前无法匹配", ErrorCode.FORBIDDEN.getCode(), ""))
+                .when(safety).requireMatch(1L, 2L);
+
+        assertCode(ErrorCode.FORBIDDEN, () -> service.acceptRequest(10L, 2L));
+
+        assertEquals("pending", relation.getStatus());
+        verify(pairRelationMapper, never()).update(isNull(PairRelation.class), any(UpdateWrapper.class));
+        verifyNoInteractions(notifications);
+    }
+
+    @Test
+    void filteredRequestNotesArePersistedInsteadOfRawContent() {
+        relation.setStatus("rejected");
+        when(contentSafety.filter("原始内容", "matching-request")).thenReturn("替换内容");
+
+        PairRelation resent = service.sendRequest(1L, 2L, "原始内容");
+
+        assertEquals("替换内容", resent.getMessage());
+        assertTrue(capturedUpdate().getParamNameValuePairs().containsValue("替换内容"));
     }
 
     @Test

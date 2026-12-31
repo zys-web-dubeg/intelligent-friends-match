@@ -62,8 +62,8 @@ public class UserProfileController {
             } else {
                 return Result.fail(404, "用户画像不存在");
             }
-        } catch (Exception e) {
-            return Result.fail(500, "获取用户画像失败: " + e.getMessage());
+        } catch (Exception failure) {
+            return Result.fail(500, "获取用户画像暂时失败，请稍后重试");
         }
     }
 
@@ -73,42 +73,57 @@ public class UserProfileController {
         try {
             List<UserProfile> profiles = userProfileService.getUserProfilesByUserIds(userIds);
             return Result.ok(profiles);
-        } catch (Exception e) {
-            return Result.fail(500, "获取用户画像失败: " + e.getMessage());
+        } catch (Exception failure) {
+            return Result.fail(500, "获取用户画像暂时失败，请稍后重试");
         }
     }
 
     // 更新用户标签
     @PutMapping("/{userId}/tags")
-    public Result updateUserTags(@PathVariable Long userId, @RequestBody String tags) {
+    public Result updateUserTags(@PathVariable Long userId, @RequestBody String tags,
+                                 @RequestAttribute(value = "userId", required = false) Long currentUserId) {
+        requireOwner(userId, currentUserId);
         try {
             UserProfile profile = userProfileService.updateUserTags(userId, tags);
             return Result.ok(profile);
-        } catch (Exception e) {
-            return Result.fail(500, "更新用户标签失败: " + e.getMessage());
+        } catch (BusinessException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            return Result.fail(500, "更新用户标签暂时失败，请稍后重试");
         }
     }
 
     // 更新用户MBTI类型
     @PutMapping("/{userId}/mbti")
-    public Result updateMbtiType(@PathVariable Long userId, @RequestParam String mbtiType) {
+    public Result updateMbtiType(@PathVariable Long userId, @RequestParam String mbtiType,
+                                 @RequestAttribute(value = "userId", required = false) Long currentUserId) {
+        requireOwner(userId, currentUserId);
         try {
             UserProfile profile = userProfileService.updateMbtiType(userId, mbtiType);
             return Result.ok(profile);
-        } catch (Exception e) {
-            return Result.fail(500, "更新MBTI类型失败: " + e.getMessage());
+        } catch (BusinessException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            return Result.fail(500, "更新MBTI类型暂时失败，请稍后重试");
         }
     }
 
     // 查找相似用户
     @GetMapping("/{userId}/similar-users")
     public Result findSimilarUsers(@PathVariable Long userId,
-                                   @RequestParam(defaultValue = "5") int limit) {
+                                   @RequestParam(defaultValue = "5") int limit,
+                                   @RequestAttribute(value = "userId", required = false) Long currentUserId) {
+        requireOwner(userId, currentUserId);
+        if (limit < 1 || limit > 50) {
+            return Result.fail(400, "推荐数量须为1至50");
+        }
         try {
             List<UserProfile> similarUsers = userProfileService.findSimilarUsers(userId, limit);
             return Result.ok(similarUsers);
-        } catch (Exception e) {
-            return Result.fail(500, "查找相似用户失败: " + e.getMessage());
+        } catch (BusinessException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            return Result.fail(500, "查找相似用户暂时失败，请稍后重试");
         }
     }
 
@@ -125,14 +140,16 @@ public class UserProfileController {
                     .collect(Collectors.toList());
 
             return Result.ok(suitableTeams);
-        } catch (Exception e) {
-            return Result.fail(500, "查找适合的队伍失败: " + e.getMessage());
+        } catch (Exception failure) {
+            return Result.fail(500, "查找适合的队伍暂时失败，请稍后重试");
         }
     }
 
     // 更新用户头像
     @PutMapping("/{userId}/avatar")
-    public Result updateAvatar(@PathVariable Long userId, @RequestBody String avatarUrl) {
+    public Result updateAvatar(@PathVariable Long userId, @RequestBody String avatarUrl,
+                               @RequestAttribute(value = "userId", required = false) Long currentUserId) {
+        requireOwner(userId, currentUserId);
         try {
             // 校验URL格式
             if (avatarUrl != null && !isValidImageUrl(avatarUrl)) {
@@ -150,8 +167,10 @@ public class UserProfileController {
             }
             UserProfile savedProfile = userProfileService.saveUserProfile(profile);
             return Result.ok(savedProfile);
-        } catch (Exception e) {
-            return Result.fail(500, "更新头像失败: " + e.getMessage());
+        } catch (BusinessException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            return Result.fail(500, "更新头像暂时失败，请稍后重试");
         }
     }
 
@@ -165,5 +184,14 @@ public class UserProfileController {
 
         // 简单的URL格式校验
         return url.startsWith("http://") || url.startsWith("https://");
+    }
+
+    private void requireOwner(Long userId, Long currentUserId) {
+        if (currentUserId == null || currentUserId <= 0) {
+            throw new BusinessException("请先登录", ErrorCode.NOT_LOGIN.getCode(), "");
+        }
+        if (!currentUserId.equals(userId)) {
+            throw new BusinessException("只能操作自己的画像和推荐", ErrorCode.NO_AUTH.getCode(), "");
+        }
     }
 }

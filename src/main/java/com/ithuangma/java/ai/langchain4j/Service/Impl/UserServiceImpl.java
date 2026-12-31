@@ -8,7 +8,6 @@ import com.ithuangma.java.ai.langchain4j.common.ErrorCode;
 import com.ithuangma.java.ai.langchain4j.entity.User;
 import com.ithuangma.java.ai.langchain4j.exception.BusinessException;
 import com.ithuangma.java.ai.langchain4j.mapper.UserMapper;
-import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.util.DigestUtils;
@@ -18,7 +17,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @Service
-@Slf4j
 public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements UserService {
     private final UserPresenceService userPresenceService;
 
@@ -65,8 +63,11 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         }
         
         // 比较加密后的密码
-        if (!user.getPassword().equals(encryptedInputPassword)) {
+        if (!encryptedInputPassword.equals(user.getPassword())) {
             throw new BusinessException("用户名或密码错误", ErrorCode.AUTH_ERROR.getCode(), "密码不正确");
+        }
+        if (!"active".equals(user.getAccountStatus())) {
+            throw new BusinessException("账号已注销或停用，无法登录", ErrorCode.FORBIDDEN.getCode(), "");
         }
         userPresenceService.touchActive(user.getId());
         user.setOnlineStatus("invisible".equals(user.getOnlineStatus()) ? "invisible" : "online");
@@ -117,9 +118,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
             
         // 对密码进行加密
         String encryptedPassword = DigestUtils.md5DigestAsHex((SALT + password).getBytes());
-        log.info("SALT: {}", SALT);
-        log.info("原始密码：{}", password);
-        log.info("加密后的密码：{}", encryptedPassword);
             
         User newUser = new User();
         newUser.setUsername(username);

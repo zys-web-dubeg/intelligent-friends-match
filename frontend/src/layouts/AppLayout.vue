@@ -63,6 +63,10 @@
             <i class="fa-solid fa-history"></i>
             <span>聊天历史</span>
           </el-button>
+          <el-button class="menu-button safety-button" :class="{ active: route.name === 'SafetyCenter' }" aria-label="安全中心" title="安全中心" @click="router.push('/safety')">
+            <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+            <span>安全中心</span>
+          </el-button>
         </div>
 
         <div class="menu-spacer"></div>
@@ -133,7 +137,7 @@ const goToChatHistory = () => {
 const handleLogout = () => {
   logout()
   ElMessage.success('已退出登录')
-  router.push('/login')
+  router.replace('/login')
 }
 </script>
 

@@ -1,4 +1,5 @@
 import { getToken } from './authService'
+import { registerSessionCleanup } from '@/utils/session'
 
 class WebSocketService {
   constructor() {
@@ -164,4 +165,13 @@ class WebSocketService {
   }
 }
 
-export default new WebSocketService()
+const wsService = new WebSocketService()
+registerSessionCleanup(() => {
+  wsService.disconnect()
+  wsService.teamId = null
+  wsService.userId = null
+  wsService.reconnectAttempts = 0
+  Object.keys(wsService.listeners).forEach(event => { wsService.listeners[event] = [] })
+})
+
+export default wsService

@@ -2,6 +2,8 @@
 package com.ithuangma.java.ai.langchain4j.Service.Impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.ithuangma.java.ai.langchain4j.Service.ContentSafetyService;
+import com.ithuangma.java.ai.langchain4j.Service.UserSafetyService;
 import com.ithuangma.java.ai.langchain4j.entity.TeamProfile;
 import com.ithuangma.java.ai.langchain4j.entity.UserProfile;
 import com.ithuangma.java.ai.langchain4j.mapper.TeamProfileMapper;
@@ -21,13 +23,17 @@ import com.ithuangma.java.ai.langchain4j.matching.MultiDimensionMatcher;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
+import lombok.extern.slf4j.Slf4j;
 
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 
 @Service
+@Slf4j
 public class UserProfileServiceImpl implements UserProfileService {
 
     @Autowired
@@ -48,6 +54,12 @@ public class UserProfileServiceImpl implements UserProfileService {
     @Autowired
     private MultiDimensionMatcher multiDimensionMatcher;
 
+    @Autowired
+    private ContentSafetyService contentSafetyService;
+
+    @Autowired
+    private UserSafetyService userSafetyService;
+
     private static final String USER_PROFILE_TEAM_RECOMMENDATION_CACHE_PREFIX = "user:profile:team:recommendation:user:";
     private static final String USER_SIMILARITY_CACHE_PREFIX = "user:similarity:users:user:";
     private static final int CACHE_TTL_MINUTES = 30;
@@ -55,6 +67,7 @@ public class UserProfileServiceImpl implements UserProfileService {
     // 保存用户画像
     @Override
     public UserProfile saveUserProfile(UserProfile userProfile) {
+        filterProfile(userProfile);
         // 检查用户画像是否已存在
         QueryWrapper<UserProfile> wrapper = new QueryWrapper<>();
         wrapper.eq("user_id", userProfile.getUserId());
@@ -73,6 +86,16 @@ public class UserProfileServiceImpl implements UserProfileService {
         storeUserProfileInPinecone(userProfile);
 
         return userProfile;
+    }
+
+    private void filterProfile(UserProfile profile) {
+        profile.setMbtiType(contentSafetyService.filter(profile.getMbtiType(), "user_profile.mbti"));
+        profile.setTags(contentSafetyService.filter(profile.getTags(), "user_profile.tags"));
+        profile.setInterests(contentSafetyService.filter(profile.getInterests(), "user_profile.interests"));
+        profile.setPreferences(contentSafetyService.filter(profile.getPreferences(), "user_profile.preferences"));
+        profile.setPersonalityTraits(contentSafetyService.filter(profile.getPersonalityTraits(), "user_profile.personality"));
+        profile.setCommunicationStyle(contentSafetyService.filter(profile.getCommunicationStyle(), "user_profile.communication"));
+        profile.setIntroduction(contentSafetyService.filter(profile.getIntroduction(), "user_profile.introduction"));
     }
 
     // 根据用户ID获取用户画像
@@ -133,28 +156,34 @@ public class UserProfileServiceImpl implements UserProfileService {
         String cacheKey = USER_SIMILARITY_CACHE_PREFIX + userId + ":limit:" + limit;
 
         // 尝试从缓存获取相似用户结果
+        List<UserProfile> cachedSimilarUsers = null;
         try {
-            List<UserProfile> cachedSimilarUsers = (List<UserProfile>) redisTemplate.opsForValue().get(cacheKey);
-
-            if (cachedSimilarUsers != null) {
-                // 缓存命中，异步更新缓存
-                updateSimilarUsersAsync(userId, limit, cacheKey);
-                return cachedSimilarUsers;
-            }
+            cachedSimilarUsers = (List<UserProfile>) redisTemplate.opsForValue().get(cacheKey);
         } catch (Exception e) {
             // 缓存反序列化失败，删除损坏的缓存
             System.err.println("缓存反序列化失败，删除损坏的缓存: " + cacheKey + ", 错误: " + e.getMessage());
             redisTemplate.delete(cacheKey);
         }
+        if (cachedSimilarUsers != null) {
+            List<UserProfile> eligible = eligibleRecommendations(userId, cachedSimilarUsers);
+            updateSimilarUsersAsync(userId, limit, cacheKey);
+            return eligible;
+        }
 
         // 缓存未命中或已删除，计算相似用户结果
-        List<UserProfile> similarUsers = calculateSimilarUsers(userId, limit);
+        List<UserProfile> similarUsers = eligibleRecommendations(userId, calculateSimilarUsers(userId, limit));
 
         // 将结果存入缓存
         redisTemplate.opsForValue().set(cacheKey, similarUsers,
                 Duration.ofMinutes(CACHE_TTL_MINUTES));
 
         return similarUsers;
+    }
+
+    private List<UserProfile> eligibleRecommendations(Long userId, List<UserProfile> candidates) {
+        List<Long> candidateIds = candidates.stream().map(UserProfile::getUserId).toList();
+        Set<Long> eligibleIds = new HashSet<>(userSafetyService.eligibleRecommendationIds(userId, candidateIds));
+        return candidates.stream().filter(candidate -> eligibleIds.contains(candidate.getUserId())).toList();
     }
 
     /**
@@ -201,6 +230,8 @@ public class UserProfileServiceImpl implements UserProfileService {
 
         if (candidateIds.isEmpty()) return new java.util.ArrayList<>();
 
+        candidateIds = userSafetyService.eligibleRecommendationIds(userId, candidateIds);
+        if (candidateIds.isEmpty()) return List.of();
         List<UserProfile> candidates = getUserProfilesByUserIds(candidateIds);
 
         // 多维评分 + 排序
@@ -376,7 +407,7 @@ public class UserProfileServiceImpl implements UserProfileService {
             // 存储到Pinecone
             embeddingStore.add(embedding, textSegment);
         } catch (Exception e) {
-            e.printStackTrace();
+            log.warn("scene=user_profile.embedding");
             // 记录错误日志，但不影响主流程
         }
     }

@@ -78,8 +78,9 @@
                   {{ member.senderType === 'AI' ? 'AI助手' : memberRoleLabel(member.role) }}
                 </span>
                 <template v-if="member.senderType !== 'AI'">
-                  <span class="member-last-active">最后活跃：{{ memberLastActive(member.userId) }}</span>
+                  <span v-if="presenceUsers[member.userId]?.lastActiveTime" class="member-last-active">最后活跃：{{ memberLastActive(member.userId) }}</span>
                   <RouterLink class="member-profile-link" :to="{ name: 'UserProfileDetail', params: { userId: member.userId }, query: { from: 'team', teamId: String(teamId) } }">查看资料 →</RouterLink>
+                  <UserSafetyActions :target-user-id="member.userId" :target-name="member.nickname || `用户${member.userId}`" />
                 </template>
               </div>
             </li>
@@ -261,6 +262,7 @@ import { getTeamChatHistory } from '@/api/chatHistoryService'
 import PageNavigation from '@/components/PageNavigation.vue'
 import EmojiPicker from '@/components/EmojiPicker.vue'
 import OnlineStatus from '@/components/OnlineStatus.vue'
+import UserSafetyActions from '@/components/UserSafetyActions.vue'
 import TeamAnnouncement from '@/components/TeamAnnouncement.vue'
 import TeamTaskList from '@/components/TeamTaskList.vue'
 import TeamActivityList from '@/components/TeamActivityList.vue'

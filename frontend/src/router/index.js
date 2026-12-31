@@ -81,6 +81,12 @@ const routes = [
     meta: { requiresAuth: true },
   },
   {
+    path: '/safety',
+    name: 'SafetyCenter',
+    component: () => import('@/views/SafetyCenter.vue'),
+    meta: { requiresAuth: true, layout: 'app' },
+  },
+  {
     path: '/chat-history',
     name: 'ChatHistory',
     component: () => import('@/views/ChatHistory.vue'),

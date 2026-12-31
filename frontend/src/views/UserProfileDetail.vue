@@ -19,9 +19,9 @@
             <p>{{ profile?.mbtiType?.trim() || 'MBTI 暂未填写' }}</p>
           </div>
           <RouterLink v-if="isSelf" class="primary-link" to="/user-profile?edit=true">编辑我的画像</RouterLink>
-          <el-button v-else type="primary" :disabled="relationship === 'matched' || relationship === 'sent' || relationshipLoading"
+          <el-button v-else type="primary" :disabled="relationship === 'matched' || relationship === 'sent' || relationshipLoading || !canSendOrReviewInvite"
             @click="handleInvite()">
-            {{ relationshipLoading ? '正在读取关系…' : relationship === 'matched' ? '已是伙伴' : relationship === 'sent' ? '邀请已发送' : relationship === 'received' ? '查看收到的邀请' : '发送匹配请求' }}
+            {{ relationshipLoading ? '正在读取关系…' : relationship === 'matched' ? '已是伙伴' : relationship === 'sent' ? '邀请已发送' : !canSendOrReviewInvite ? '暂不可邀请' : relationship === 'received' ? '查看收到的邀请' : '发送匹配请求' }}
           </el-button>
         </header>
 
@@ -56,9 +56,11 @@
 
             <section class="detail-panel future-actions" aria-labelledby="more-actions-title">
               <h2 id="more-actions-title">更多伙伴操作</h2>
-              <p>匹配成功后可管理好友分组；举报和拉黑暂供预览。</p>
+              <p>匹配成功后可管理好友分组；拉黑限制后续互动，但保留历史关系和聊天。</p>
               <PartnerActions v-if="!isSelf" :user-id="route.params.userId" :username="username" :relation-id="groupRelation?.relationId" />
-              <div v-if="!isSelf" class="icebreaker-action">
+              <UserSafetyActions v-if="!isSelf" :target-user-id="route.params.userId" :target-name="username" @loaded="updateSafetyState" @changed="handleSafetyChanged" />
+              <p v-if="!isSelf && safetyState && !safetyState.interactionAllowed" class="relationship-note">当前无法与该用户互动，仍可查看历史关系或管理拉黑。</p>
+              <div v-if="!isSelf && safetyState?.interactionAllowed" class="icebreaker-action">
                 <el-button class="icebreaker-btn" :disabled="sending" @click="openProfileIcebreaker">
                   <i class="fa-solid fa-comment-dots" aria-hidden="true"></i> 帮我开始聊天
                 </el-button>
@@ -77,7 +79,7 @@
         <p v-if="inviteError" class="invite-error" role="alert">{{ inviteError }}</p>
         <template #footer>
           <el-button :disabled="sending" @click="showInvite = false">取消</el-button>
-          <el-button type="primary" :loading="sending" :disabled="inviteMessage.length > 200 || relationshipLoading || relationship !== 'none'" @click="submitInvite">确认发送</el-button>
+          <el-button type="primary" :loading="sending" :disabled="inviteMessage.length > 200 || relationshipLoading || relationship !== 'none' || !safetyState?.canMatch" @click="submitInvite">确认发送</el-button>
         </template>
       </el-dialog>
       <AiAssistDialog
@@ -99,6 +101,7 @@ import { ElMessage } from 'element-plus'
 import AppLayout from '@/layouts/AppLayout.vue'
 import OnlineStatus from '@/components/OnlineStatus.vue'
 import PartnerActions from '@/components/PartnerActions.vue'
+import UserSafetyActions from '@/components/UserSafetyActions.vue'
 import AiAssistDialog from '@/components/AiAssistDialog.vue'
 import { generateIcebreaker } from '@/api/aiAssistService'
 import { useUserPresence } from '@/composables/useUserPresence'
@@ -129,6 +132,17 @@ const inviteMessage = ref('')
 const inviteError = ref('')
 const profileIcebreakerVisible = ref(false)
 const profileIcebreakerTarget = ref(null)
+const safetyState = ref(null)
+const canSendOrReviewInvite = computed(() => safetyState.value?.interactionAllowed === true
+  && (relationship.value === 'received' || safetyState.value?.canMatch === true))
+const updateSafetyState = ({ targetUserId, relationship: state }) => {
+  if (String(targetUserId) === String(route.params.userId)) safetyState.value = state
+}
+const handleSafetyChanged = (change) => {
+  updateSafetyState(change)
+  showInvite.value = false
+  profileIcebreakerVisible.value = false
+}
 const matchTypes = [
   { value: 'friend', label: '交友' }, { value: 'study', label: '学习' }, { value: 'hobby', label: '兴趣' },
   { value: 'sports', label: '运动' }, { value: 'game', label: '游戏' }, { value: 'date', label: '恋爱' },
@@ -163,6 +177,7 @@ const relationship = computed(() => {
 })
 const groupRelation = computed(() => partners.value.find(item => String(item.partnerUserId) === String(route.params.userId)))
 const canApplyIcebreaker = computed(() => !loading.value && !!user.value && !isSelf.value
+  && safetyState.value?.canMatch === true
   && !sending.value && !relationshipLoading.value && !relationshipError.value && relationship.value === 'none'
   && (!profileIcebreakerTarget.value || String(profileIcebreakerTarget.value.userId) === String(route.params.userId)))
 const fieldText = value => profileError.value ? '暂未获取' : value?.trim() || '暂未填写'
@@ -183,6 +198,7 @@ const loadRelationships = async (version) => {
 const loadDetail = async () => {
   const version = ++loadVersion
   const targetId = String(route.params.userId)
+  safetyState.value = null
   profileIcebreakerVisible.value = false
   profileIcebreakerTarget.value = null
   loading.value = true
@@ -222,7 +238,7 @@ const loadDetail = async () => {
 }
 
 const openProfileIcebreaker = () => {
-  if (isSelf.value || !user.value || loading.value || sending.value) return
+  if (isSelf.value || !user.value || loading.value || sending.value || !safetyState.value?.interactionAllowed) return
   const matchType = groupRelation.value?.matchType || route.query.matchType
   profileIcebreakerTarget.value = {
     userId: user.value.id,
@@ -244,6 +260,7 @@ const applyProfileIcebreaker = async (text) => {
 }
 
 const handleInvite = (initialMessage = '') => {
+  if (!canSendOrReviewInvite.value) return
   if (isSelf.value || !user.value || loading.value || sending.value || relationshipLoading.value
     || relationship.value === 'matched' || relationship.value === 'sent') return
   if (relationship.value === 'received') {
@@ -256,7 +273,7 @@ const handleInvite = (initialMessage = '') => {
 }
 
 const submitInvite = async () => {
-  if (sending.value || isSelf.value || !user.value || relationshipLoading.value || relationship.value !== 'none') return
+  if (sending.value || isSelf.value || !user.value || relationshipLoading.value || relationship.value !== 'none' || !safetyState.value?.canMatch) return
   if (inviteMessage.value.length > 200) {
     inviteError.value = '邀请留言最多 200 个字符，请修改后再发送。'
     return

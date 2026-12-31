@@ -1,7 +1,9 @@
 package com.ithuangma.java.ai.langchain4j.Service;
 
 import com.ithuangma.java.ai.langchain4j.entity.User;
+import com.ithuangma.java.ai.langchain4j.entity.UserPrivacySetting;
 import com.ithuangma.java.ai.langchain4j.mapper.UserMapper;
+import com.ithuangma.java.ai.langchain4j.mapper.UserPrivacySettingMapper;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
@@ -70,6 +72,31 @@ class UserPresenceServiceTest {
         assertDoesNotThrow(() -> presence.connected(8L, "open"));
         assertDoesNotThrow(() -> presence.disconnected(8L, "open"));
         assertEquals("offline", presence.toPublicUser(user("offline", null)).onlineStatus());
+    }
+
+    @Test
+    void onlineAndLastActiveVisibilityAreIndependent() {
+        UserPrivacySettingMapper settings = mock(UserPrivacySettingMapper.class);
+        UserPresenceService privatePresence = new UserPresenceService(userMapper, settings, clock);
+        UserPrivacySetting setting = new UserPrivacySetting();
+        setting.setShowOnlineStatus(false);
+        setting.setShowLastActiveTime(true);
+        when(settings.selectOne(any())).thenReturn(setting);
+
+        var hiddenStatus = privatePresence.toPublicUser(user("online", now));
+        assertEquals("hidden", hiddenStatus.onlineStatus());
+        assertNotNull(hiddenStatus.lastActiveTime());
+
+        setting.setShowOnlineStatus(true);
+        setting.setShowLastActiveTime(false);
+        var hiddenActivity = privatePresence.toPublicUser(user("online", now));
+        assertEquals("online", hiddenActivity.onlineStatus());
+        assertNull(hiddenActivity.lastActiveTime());
+
+        setting.setShowOnlineStatus(false);
+        var hiddenBoth = privatePresence.toPublicUser(user("online", now));
+        assertEquals("hidden", hiddenBoth.onlineStatus());
+        assertNull(hiddenBoth.lastActiveTime());
     }
 
     private User user(String status, LocalDateTime activeTime) {

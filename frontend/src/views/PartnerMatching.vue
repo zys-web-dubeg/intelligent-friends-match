@@ -248,6 +248,7 @@
                     <el-checkbox
                       v-model="selectedIds"
                       :label="item.userProfile?.userId"
+                      :disabled="!canInvite(item.userProfile?.userId)"
                       class="select-checkbox"
                       @click.stop
                     />
@@ -293,6 +294,7 @@
                   <el-button
                     size="small"
                     class="action-btn ai-assist-btn"
+                    :disabled="!canInteract(item.userProfile.userId)"
                     @click="openAiAssist('reason', item.userProfile.userId, item.userProfile.username)"
                   >
                     <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
@@ -301,6 +303,7 @@
                   <el-button
                     size="small"
                     class="action-btn ai-assist-btn"
+                    :disabled="!canInteract(item.userProfile.userId)"
                     @click="openAiAssist('icebreaker', item.userProfile.userId, item.userProfile.username, currentMatchType, true)"
                   >
                     <i class="fa-solid fa-comment-dots" aria-hidden="true"></i>
@@ -308,9 +311,11 @@
                   </el-button>
                   <RouterLink class="profile-detail-link" :to="profileRoute(item.userProfile.userId)">查看资料</RouterLink>
                   <PartnerActions :user-id="item.userProfile.userId" :username="item.userProfile.username || `伙伴 ${item.userProfile.userId}`" />
+                  <UserSafetyActions :target-user-id="item.userProfile.userId" :target-name="item.userProfile.username || `伙伴 ${item.userProfile.userId}`" @loaded="updateSafetyState" @changed="handleSafetyChanged" />
                   <el-button
                     size="small"
                     class="action-btn send-btn"
+                    :disabled="!canInvite(item.userProfile.userId)"
                     @click="handleSendRequest(item.userProfile.userId)"
                   >
                     <i class="fa-solid fa-handshake"></i>
@@ -376,6 +381,7 @@
                   <el-button
                     size="small"
                     class="action-btn ai-assist-btn"
+                    :disabled="!canInteract(item.partnerUserId)"
                     title="生成话题供预览和复制，不会向伙伴发送消息"
                     @click="openAiAssist('icebreaker', item.partnerUserId, item.username, item.matchType || 'friend')"
                   >
@@ -384,6 +390,7 @@
                   </el-button>
                   <RouterLink class="profile-detail-link" :to="profileRoute(item.partnerUserId)">查看资料</RouterLink>
                   <PartnerActions :user-id="item.partnerUserId" :username="item.username || `伙伴 ${item.partnerUserId}`" :relation-id="item.relationId" @groups-updated="loadFriendGroups" />
+                  <UserSafetyActions :target-user-id="item.partnerUserId" :target-name="item.username || `伙伴 ${item.partnerUserId}`" @loaded="updateSafetyState" @changed="handleSafetyChanged" />
                   <el-button size="small" class="action-btn unmatch-btn" @click="handleUnmatch(item.relationId)">
                     <i class="fa-solid fa-link-slash"></i>
                     <span>解除</span>
@@ -421,7 +428,7 @@
                   </div>
                 </div>
                 <div class="card-actions">
-                  <el-button size="small" class="action-btn accept-btn" @click="handleAccept(item.id)">
+                  <el-button size="small" class="action-btn accept-btn" :disabled="!canInteract(item.fromUserId)" @click="handleAccept(item.id)">
                     <i class="fa-solid fa-check"></i>
                     <span>接受</span>
                   </el-button>
@@ -429,6 +436,7 @@
                     <i class="fa-solid fa-xmark"></i>
                     <span>拒绝</span>
                   </el-button>
+                  <UserSafetyActions :target-user-id="item.fromUserId" :target-name="item.username || `伙伴 ${item.fromUserId}`" @loaded="updateSafetyState" @changed="handleSafetyChanged" />
                 </div>
               </div>
             </div>
@@ -466,6 +474,7 @@
                     <i class="fa-solid fa-ban"></i>
                     <span>取消</span>
                   </el-button>
+                  <UserSafetyActions :target-user-id="item.toUserId" :target-name="item.username || `伙伴 ${item.toUserId}`" @loaded="updateSafetyState" @changed="handleSafetyChanged" />
                 </div>
               </div>
             </div>
@@ -492,6 +501,7 @@ import AppLayout from '@/layouts/AppLayout.vue'
 import EmojiPicker from '@/components/EmojiPicker.vue'
 import OnlineStatus from '@/components/OnlineStatus.vue'
 import PartnerActions from '@/components/PartnerActions.vue'
+import UserSafetyActions from '@/components/UserSafetyActions.vue'
 import AiAssistDialog from '@/components/AiAssistDialog.vue'
 import { getAiMatchReason, generateIcebreaker, getPendingAiActions, confirmAiAction, dismissAiAction } from '@/api/aiAssistService'
 import { useUserPresence } from '@/composables/useUserPresence'
@@ -520,6 +530,21 @@ const supportedTabs = ['recommend', 'ai-match', 'my-partners', 'received', 'sent
 
 const activeTab = ref(supportedTabs.includes(route.query.tab) ? route.query.tab : 'recommend')
 const currentMatchType = ref(['friend', 'study', 'hobby', 'sports', 'game', 'date'].includes(route.query.matchType) ? route.query.matchType : 'friend')
+const safetyStates = ref({})
+const canInteract = userId => safetyStates.value[String(userId)]?.interactionAllowed === true
+const canInvite = userId => safetyStates.value[String(userId)]?.canMatch === true
+const updateSafetyState = ({ targetUserId, relationship }) => {
+  safetyStates.value = { ...safetyStates.value, [String(targetUserId)]: relationship }
+}
+const handleSafetyChanged = (change) => {
+  updateSafetyState(change)
+  if (String(aiAssistTarget.value?.userId) === String(change.targetUserId)) aiAssistVisible.value = false
+  if (change.relationship?.canMatch !== true) {
+    selectedIds.value = selectedIds.value.filter(userId => String(userId) !== String(change.targetUserId))
+    recommendList.value = recommendList.value.filter(item => String(item.userProfile?.userId) !== String(change.targetUserId))
+    allSelected.value = recommendList.value.length > 0 && selectedIds.value.length === recommendList.value.length
+  }
+}
 const profileRoute = (userId) => ({
   name: 'UserProfileDetail',
   params: { userId },
@@ -789,6 +814,10 @@ const aiAssistTitle = computed(() => {
 })
 
 const openAiAssist = (mode, targetUserId, targetUsername, matchType = currentMatchType.value, canInvite = false) => {
+  if (!canInteract(targetUserId)) {
+    ElMessage.warning('当前无法与该用户互动，请确认安全和隐私设置')
+    return
+  }
   if (!targetUserId) {
     ElMessage.warning('请先选择一位真实伙伴')
     return
@@ -865,7 +894,7 @@ const switchMatchType = (type) => {
 // 全选/取消全选
 const toggleAll = (checked) => {
   if (checked) {
-    selectedIds.value = recommendList.value.map(item => item.userProfile?.userId).filter(Boolean)
+    selectedIds.value = recommendList.value.map(item => item.userProfile?.userId).filter(userId => userId && canInvite(userId))
   } else {
     selectedIds.value = []
   }
@@ -873,7 +902,7 @@ const toggleAll = (checked) => {
 
 // 批量发送邀请
 const handleBatchSend = async () => {
-  const ids = selectedIds.value
+  const ids = selectedIds.value.filter(canInvite)
   if (ids.length === 0) return
 
   try {
@@ -1156,6 +1185,10 @@ const loadSent = async () => {
 // 发送邀请
 const handleSendRequest = async (toUserId, initialMessage = '') => {
   if (!partnerPageActive) return
+  if (!canInvite(toUserId)) {
+    ElMessage.warning('当前无法发送匹配邀请，请刷新关系或检查隐私设置')
+    return
+  }
   const targetProfile = recommendList.value.find(item => String(item.userProfile?.userId) === String(toUserId))?.userProfile
   const targetName = targetProfile?.username || `伙伴 ${toUserId}`
   try {

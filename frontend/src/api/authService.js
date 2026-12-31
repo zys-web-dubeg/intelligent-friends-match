@@ -1,4 +1,5 @@
 import apiClient from './httpClient'
+import { runSessionCleanup } from '@/utils/session'
 
 export const login = async (username, password, captcha) => {
   const response = await apiClient.post('/api/user/login', {
@@ -37,7 +38,8 @@ export const setUser = (userInfo) => {
 
 export const getUser = () => {
   const user = localStorage.getItem('user_info')
-  return user ? JSON.parse(user) : null
+  try { return user ? JSON.parse(user) : null }
+  catch { return null }
 }
 
 export const removeUser = () => {
@@ -47,4 +49,11 @@ export const removeUser = () => {
 export const logout = () => {
   removeToken()
   removeUser()
+  runSessionCleanup()
+  for (const storage of [localStorage, sessionStorage]) {
+    for (let index = storage.length - 1; index >= 0; index -= 1) {
+      const storageKey = storage.key(index)
+      if (['auth_token', 'user_info', 'partner_matching_uuid'].includes(storageKey) || storageKey?.startsWith('user_uuid_') || storageKey?.startsWith('recent_agents_')) storage.removeItem(storageKey)
+    }
+  }
 }

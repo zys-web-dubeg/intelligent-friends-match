@@ -2,6 +2,7 @@ package com.ithuangma.java.ai.langchain4j.Controller;
 
 import com.ithuangma.java.ai.langchain4j.Bean.ChatForm;
 import com.ithuangma.java.ai.langchain4j.Bean.Result;
+import com.ithuangma.java.ai.langchain4j.Service.ContentSafetyService;
 import com.ithuangma.java.ai.langchain4j.Service.PartnerMatchingService;
 import com.ithuangma.java.ai.langchain4j.Service.StatisticsService;
 import com.ithuangma.java.ai.langchain4j.assistant.PartnerMatchingAgent;
@@ -35,6 +36,9 @@ public class PartnerMatchingController {
     @Autowired
     private StatisticsService statisticsService;
 
+    @Autowired
+    private ContentSafetyService contentSafetyService;
+
     @Operation(summary = "与智能匹配助手对话")
     @PostMapping(value = "/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<ServerSentEvent<Map<String, String>>> chatWithAssistant(@RequestBody ChatForm chatForm,
@@ -42,16 +46,17 @@ public class PartnerMatchingController {
         requireUserId(userId);
         if (chatForm == null || chatForm.getMessage() == null || chatForm.getMessage().isBlank()
                 || chatForm.getMessage().codePointCount(0, chatForm.getMessage().length()) > 2000) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "请输入1到2000个字符的消息");
+            throw new BusinessException("请输入1到2000个字符的消息", ErrorCode.PARAMS_ERROR.getCode(), "");
         }
         String memoryId = PartnerConversationIdentity.memoryId(userId, chatForm.getMemoryId());
+        String message = contentSafetyService.filter(chatForm.getMessage(), "partner_chat.input");
         statisticsService.recordApiRequest("partner_matching_agent");
-        return Flux.defer(() -> partnerMatchingAgent.chat(
-                        memoryId, "[当前登录用户ID: " + userId + "] " + chatForm.getMessage()))
+        return contentSafetyService.filterStream(Flux.defer(() -> partnerMatchingAgent.chat(
+                        memoryId, "[当前登录用户ID: " + userId + "] " + message)), "partner_chat.output")
                 .map(content -> ServerSentEvent.builder(Map.of("content", content)).event("message").build())
                 .concatWithValues(ServerSentEvent.builder(Map.of("content", "")).event("done").build())
                 .onErrorResume(failure -> {
-                    log.error("智能匹配助手调用失败，userId={}", userId, failure);
+                    log.warn("scene=partner_chat.output");
                     return Flux.just(ServerSentEvent.builder(Map.of("content", "AI匹配服务暂时不可用，请稍后重试"))
                             .event("error").build());
                 });

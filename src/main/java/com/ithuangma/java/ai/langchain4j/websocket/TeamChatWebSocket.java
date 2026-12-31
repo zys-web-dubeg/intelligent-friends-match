@@ -5,6 +5,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ithuangma.java.ai.langchain4j.Story.ChatMessage;
 import com.ithuangma.java.ai.langchain4j.Story.ChatSession;
 import com.ithuangma.java.ai.langchain4j.Service.UserPresenceService;
+import com.ithuangma.java.ai.langchain4j.Service.AccountSecurityService;
+import com.ithuangma.java.ai.langchain4j.Service.ContentSafetyService;
+import com.ithuangma.java.ai.langchain4j.Service.TeamCollaborationAccess;
+import com.ithuangma.java.ai.langchain4j.exception.BusinessException;
+import io.jsonwebtoken.Claims;
 import com.ithuangma.java.ai.langchain4j.assistant.TeamChatAssistant;
 import com.ithuangma.java.ai.langchain4j.util.JwtUtils;
 import com.ithuangma.java.ai.langchain4j.util.SpringContextUtil;
@@ -46,23 +51,32 @@ public class TeamChatWebSocket {
     private Session session;
     private String teamId;
     private String userId;
+    private String authenticationToken;
 
     private static final ObjectMapper objectMapper = new ObjectMapper();
 
     private MongoTemplate mongoTemplate;
     private TeamAiTriggerPolicy teamAiTriggerPolicy;
     private final UserPresenceService userPresenceService;
+    private final AccountSecurityService accountSecurityService;
+    private final TeamCollaborationAccess teamAccess;
+    private final ContentSafetyService contentSafetyService;
 
     public TeamChatWebSocket() {
         this(SpringContextUtil.getBean(MongoTemplate.class), SpringContextUtil.getBean(TeamAiTriggerPolicy.class),
-                SpringContextUtil.getBean(UserPresenceService.class));
+                SpringContextUtil.getBean(UserPresenceService.class), SpringContextUtil.getBean(AccountSecurityService.class),
+                SpringContextUtil.getBean(TeamCollaborationAccess.class), SpringContextUtil.getBean(ContentSafetyService.class));
     }
 
     TeamChatWebSocket(MongoTemplate mongoTemplate, TeamAiTriggerPolicy teamAiTriggerPolicy,
-                      UserPresenceService userPresenceService) {
+                      UserPresenceService userPresenceService, AccountSecurityService accountSecurityService,
+                      TeamCollaborationAccess teamAccess, ContentSafetyService contentSafetyService) {
         this.mongoTemplate = mongoTemplate;
         this.teamAiTriggerPolicy = teamAiTriggerPolicy;
         this.userPresenceService = userPresenceService;
+        this.accountSecurityService = accountSecurityService;
+        this.teamAccess = teamAccess;
+        this.contentSafetyService = contentSafetyService;
     }
 
     @OnOpen
@@ -70,18 +84,23 @@ public class TeamChatWebSocket {
         // 验证JWT token
         String queryString = session.getQueryString();
         String token = null;
-        if (queryString != null) {
-            for (String param : queryString.split("&")) {
-                String[] pair = param.split("=", 2);
-                if (pair.length == 2 && "token".equals(pair[0])) {
-                    token = java.net.URLDecoder.decode(pair[1], java.nio.charset.StandardCharsets.UTF_8);
-                    break;
+        try {
+            if (queryString != null) {
+                for (String param : queryString.split("&")) {
+                    String[] pair = param.split("=", 2);
+                    if (pair.length == 2 && "token".equals(pair[0])) {
+                        token = java.net.URLDecoder.decode(pair[1], java.nio.charset.StandardCharsets.UTF_8);
+                        break;
+                    }
                 }
             }
-        }
-
-        if (token == null || !JwtUtils.validateToken(token)
-                || !userId.equals(String.valueOf(JwtUtils.parseToken(token).get("userId", Long.class)))) {
+            Claims claims = JwtUtils.parseToken(token);
+            accountSecurityService.validateClaims(claims);
+            if (!userId.equals(String.valueOf(claims.get("userId", Long.class)))) {
+                throw new IllegalArgumentException("User mismatch");
+            }
+            teamAccess.requireMember(Long.valueOf(teamId), Long.valueOf(userId));
+        } catch (RuntimeException failure) {
             try {
                 session.close(new CloseReason(CloseReason.CloseCodes.VIOLATED_POLICY, "未授权访问"));
             } catch (IOException ignored) {
@@ -92,6 +111,7 @@ public class TeamChatWebSocket {
         this.session = session;
         this.teamId = teamId;
         this.userId = userId;
+        this.authenticationToken = token;
         webSocketSet.add(this);
         connections.put(teamId + "_" + userId, this);
         userPresenceService.connected(Long.valueOf(userId), session.getId());
@@ -129,9 +149,10 @@ public class TeamChatWebSocket {
         if (this.session != session || !webSocketSet.contains(this)) {
             return;
         }
-        System.out.println("来自用户 " + userId + " 的消息：" + message);
-
         try {
+            if (!isAuthorized()) {
+                return;
+            }
             ChatMessageDto chatMessage = objectMapper.readValue(message, ChatMessageDto.class);
             if ("AI_CONVERSATION_START".equals(chatMessage.getType())
                     || "AI_CONVERSATION_END".equals(chatMessage.getType())) {
@@ -144,18 +165,31 @@ public class TeamChatWebSocket {
                 sendMessage("{\"type\":\"ERROR\",\"message\":\"消息需为 1–2000 个字符\"}");
                 return;
             }
+            chatMessage.setContent(contentSafetyService.filter(content, "team-chat"));
             userPresenceService.touchActive(Long.valueOf(userId));
 
             handleNormalMessage(chatMessage);
-        } catch (Exception e) {
-            e.printStackTrace();
+        } catch (BusinessException failure) {
+            sendEvent(Map.of("type", "ERROR", "message", failure.getMessage()));
+        } catch (Exception failure) {
+            log.warn("队伍消息处理失败，teamId={}，userId={}", teamId, userId);
+            sendEvent(Map.of("type", "ERROR", "message", "消息发送失败，请稍后重试"));
+        }
+    }
+
+    private boolean isAuthorized() {
+        try {
+            accountSecurityService.validateClaims(JwtUtils.parseToken(authenticationToken));
+            teamAccess.requireMember(Long.valueOf(teamId), Long.valueOf(userId));
+            return true;
+        } catch (RuntimeException failure) {
             try {
-                Map<String, Object> errMsg = new HashMap<>();
-                errMsg.put("type", "ERROR");
-                errMsg.put("message", "消息发送失败: " + e.getMessage());
-                sendMessage(objectMapper.writeValueAsString(errMsg));
-            } catch (Exception ignored) {
+                session.close(new CloseReason(CloseReason.CloseCodes.VIOLATED_POLICY, "登录状态或队伍权限已失效，请重新登录"));
+            } catch (IOException ignored) {
             }
+            onClose();
+            activeAiConversations.remove(conversationKey());
+            return false;
         }
     }
 
@@ -238,7 +272,8 @@ public class TeamChatWebSocket {
                 .whenComplete((reply, failure) -> {
                     try {
                         if (failure != null) throw new IllegalStateException("Team AI generation failed", failure);
-                        String normalizedReply = normalizeAiMessageContent(reply);
+                        if (!isAuthorized()) return;
+                        String normalizedReply = contentSafetyService.filterGenerated(normalizeAiMessageContent(reply), "team-ai");
                         if (normalizedReply.isBlank()) throw new IllegalStateException("Team AI reply was empty");
                         ChatMessage aiMessage = ChatMessage.builder()
                                 .senderId("ai_assistant")
@@ -249,7 +284,7 @@ public class TeamChatWebSocket {
                         appendMessage(aiMessage);
                         sendAimessageToTeam(teamId, normalizedReply);
                     } catch (Exception exception) {
-                        log.warn("队伍 {} AI回复生成失败", teamId, exception);
+                        log.warn("队伍 {} AI回复生成失败", teamId);
                         broadcastEvent(teamId, Map.of("type", "ERROR", "code", "AI_REPLY_FAILED",
                                 "message", "AI助手暂时未能回复，请稍后重新发送问题重试；已开启的连续对话无需添加前缀。"));
                     } finally {
@@ -264,8 +299,8 @@ public class TeamChatWebSocket {
     private void sendEvent(Map<String, Object> event) {
         try {
             sendMessage(objectMapper.writeValueAsString(event));
-        } catch (IOException exception) {
-            log.warn("队伍聊天事件序列化失败", exception);
+        } catch (IOException failure) {
+            log.warn("队伍聊天事件序列化失败，队伍 {}", teamId);
         }
     }
 
@@ -287,16 +322,18 @@ public class TeamChatWebSocket {
         if (session == null || !session.isOpen()) {
             onClose();
         }
-        System.out.println("用户 " + userId + " 发生错误：" + error.getMessage());
-        error.printStackTrace();
+        log.warn("队伍聊天连接异常，队伍 {}，用户 {}", teamId, userId);
     }
 
     // 发送消息给当前连接
     public synchronized void sendMessage(String message) {
+        if (!isAuthorized()) {
+            return;
+        }
         try {
             this.session.getBasicRemote().sendText(message);
-        } catch (IOException | IllegalStateException e) {
-            e.printStackTrace();
+        } catch (IOException | IllegalStateException failure) {
+            log.warn("队伍聊天消息发送失败，队伍 {}，用户 {}", teamId, userId);
         }
     }
 
@@ -317,8 +354,8 @@ public class TeamChatWebSocket {
                     item.sendMessage(json);
                 }
             }
-        } catch (Exception e) {
-            e.printStackTrace();
+        } catch (Exception failure) {
+            log.warn("队伍聊天消息广播失败，队伍 {}", teamId);
         }
     }
 
@@ -346,8 +383,8 @@ public class TeamChatWebSocket {
                     item.sendMessage(json);
                 }
             }
-        } catch (Exception e) {
-            e.printStackTrace();
+        } catch (Exception failure) {
+            log.warn("队伍聊天助手消息广播失败，队伍 {}", teamId);
         }
     }
 

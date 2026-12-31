@@ -1,6 +1,9 @@
 package com.ithuangma.java.ai.langchain4j.websocket;
 
 import org.junit.jupiter.api.Test;
+import com.ithuangma.java.ai.langchain4j.Service.AccountSecurityService;
+import com.ithuangma.java.ai.langchain4j.Service.ContentSafetyService;
+import com.ithuangma.java.ai.langchain4j.Service.TeamCollaborationAccess;
 import com.ithuangma.java.ai.langchain4j.Service.UserPresenceService;
 import com.ithuangma.java.ai.langchain4j.Story.ChatSession;
 import com.ithuangma.java.ai.langchain4j.Story.ChatMessage;
@@ -21,9 +24,9 @@ class TeamChatWebSocketTest {
     void authenticatedConnectionTracksPresenceAndPreservesEmojiInStoredMessages() throws Exception {
         MongoTemplate mongo = mock(MongoTemplate.class);
         UserPresenceService presence = mock(UserPresenceService.class);
-        TeamChatWebSocket socket = new TeamChatWebSocket(mongo, mock(TeamAiTriggerPolicy.class), presence);
+        TeamChatWebSocket socket = socket(mongo, presence);
         Session session = session(8L);
-        socket.onOpen(session, "phase2-test-team", "8");
+        socket.onOpen(session, "6201", "8");
         try {
             verify(presence).connected(8L, "connection-8");
             socket.onMessage("{\"type\":\"MESSAGE\",\"content\":\"一起学习😀🎉❤️\"}", session);
@@ -43,9 +46,9 @@ class TeamChatWebSocketTest {
     @Test
     void emptyAndOversizedMessagesAreRejectedBeforePersistence() throws Exception {
         MongoTemplate mongo = mock(MongoTemplate.class);
-        TeamChatWebSocket socket = new TeamChatWebSocket(mongo, mock(TeamAiTriggerPolicy.class), mock(UserPresenceService.class));
+        TeamChatWebSocket socket = socket(mongo, mock(UserPresenceService.class));
         Session session = session(8L);
-        socket.onOpen(session, "phase2-validation-team", "8");
+        socket.onOpen(session, "6202", "8");
         try {
             socket.onMessage("{\"content\":\"   \"}", session);
             socket.onMessage("{\"content\":\"" + "😀".repeat(2001) + "\"}", session);
@@ -62,8 +65,8 @@ class TeamChatWebSocketTest {
     @Test
     void tokenCannotSetAnotherUsersPresence() throws Exception {
         UserPresenceService presence = mock(UserPresenceService.class);
-        TeamChatWebSocket socket = new TeamChatWebSocket(mock(MongoTemplate.class), mock(TeamAiTriggerPolicy.class), presence);
-        socket.onOpen(session(8L), "phase2-auth-team", "9");
+        TeamChatWebSocket socket = socket(mock(MongoTemplate.class), presence);
+        socket.onOpen(session(8L), "6203", "9");
         socket.onClose();
         verifyNoInteractions(presence);
     }
@@ -74,6 +77,14 @@ class TeamChatWebSocketTest {
         when(session.getQueryString()).thenReturn("token=" + JwtUtils.generateToken(userId, "测试伙伴"));
         when(session.getBasicRemote()).thenReturn(mock(RemoteEndpoint.Basic.class));
         return session;
+    }
+
+    private TeamChatWebSocket socket(MongoTemplate mongo, UserPresenceService presence) {
+        ContentSafetyService contentSafety = mock(ContentSafetyService.class);
+        when(contentSafety.filter(anyString(), anyString())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(contentSafety.filterGenerated(anyString(), anyString())).thenAnswer(invocation -> invocation.getArgument(0));
+        return new TeamChatWebSocket(mongo, mock(TeamAiTriggerPolicy.class), presence,
+                mock(AccountSecurityService.class), mock(TeamCollaborationAccess.class), contentSafety);
     }
 
     @Test

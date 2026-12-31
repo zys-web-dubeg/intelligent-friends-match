@@ -1,11 +1,14 @@
 package com.ithuangma.java.ai.langchain4j.assistant;
 
 import com.ithuangma.java.ai.langchain4j.Story.ChatSession;
+import com.ithuangma.java.ai.langchain4j.Service.ContentSafetyService;
 import com.ithuangma.java.ai.langchain4j.Service.TeamService;
+import com.ithuangma.java.ai.langchain4j.common.ErrorCode;
 import com.ithuangma.java.ai.langchain4j.entity.TeamMemberRelation;
 import com.ithuangma.java.ai.langchain4j.entity.TeamProfile;
 import com.ithuangma.java.ai.langchain4j.entity.User;
 import com.ithuangma.java.ai.langchain4j.Service.UserService;
+import com.ithuangma.java.ai.langchain4j.exception.BusinessException;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.SystemMessage;
@@ -46,9 +49,28 @@ public class TeamChatAssistant {
     @Autowired
     private TeamService teamService;
 
+    @Autowired
+    private ContentSafetyService contentSafetyService;
+
     public String generateTeamReply(String teamId, String userId, String message) {
-        TeamChatFacts facts = loadTeamFacts(teamId);
-        if (TeamChatFacts.isRosterQuestion(message)) return facts.rosterReply();
+        String safeMessage = contentSafetyService.filter(message, "team_chat.input");
+        if (safeMessage == null || safeMessage.isBlank()) {
+            throw new BusinessException("请输入聊天内容", ErrorCode.PARAMS_ERROR.getCode(), "");
+        }
+        try {
+            return generateFilteredTeamReply(teamId, userId, message, safeMessage);
+        } catch (BusinessException failure) {
+            throw failure;
+        } catch (RuntimeException failure) {
+            throw new BusinessException("AI助手暂时无法回复，请稍后重试。", ErrorCode.SYSTEM_ERROR.getCode(), "");
+        }
+    }
+
+    private String generateFilteredTeamReply(String teamId, String userId, String originalMessage, String safeMessage) {
+        TeamChatFacts facts = filterTeamFacts(loadTeamFacts(teamId));
+        if (TeamChatFacts.isRosterQuestion(safeMessage)) {
+            return contentSafetyService.filterGenerated(facts.rosterReply(), "team_chat.output");
+        }
         List<ChatMessage> prompt = new ArrayList<>();
         prompt.add(SystemMessage.from(
                 "你是队伍群聊中的AI助手，正在回应一位已开启对话的成员。" +
@@ -65,7 +87,8 @@ public class TeamChatAssistant {
             for (int index = recent.size() - 1; index >= 0; index--) {
                 var previous = recent.get(index);
                 if ("HUMAN".equals(previous.getSenderType()) && Objects.equals(userId, previous.getSenderId())
-                        && Objects.equals(message, previous.getContent())) {
+                        && (Objects.equals(originalMessage, previous.getContent())
+                        || Objects.equals(safeMessage, previous.getContent()))) {
                     recent.remove(index);
                     break;
                 }
@@ -73,18 +96,29 @@ public class TeamChatAssistant {
             for (var previous : recent) {
                 if (previous.getContent() == null || previous.getContent().isBlank()) continue;
                 if ("HUMAN".equals(previous.getSenderType())) {
-                    prompt.add(UserMessage.from(senderName(previous.getSenderId(), facts) + ": " + previous.getContent()));
+                    prompt.add(UserMessage.from(senderName(previous.getSenderId(), facts) + ": "
+                            + contentSafetyService.filterGenerated(previous.getContent(), "team_chat.history")));
                 } else if ("AI".equals(previous.getSenderType())) {
-                    prompt.add(AiMessage.from(previous.getContent()));
+                    prompt.add(AiMessage.from(contentSafetyService.filterGenerated(previous.getContent(), "team_chat.history")));
                 }
             }
         }
-        prompt.add(UserMessage.from(senderName(userId, facts) + ": " + message));
+        prompt.add(UserMessage.from(senderName(userId, facts) + ": " + safeMessage));
         var requestBuilder = ChatRequest.builder().messages(normalizeConversation(prompt));
         if (modelName != null && !modelName.isBlank()) {
             requestBuilder.parameters(ChatRequestParameters.builder().modelName(modelName).build());
         }
-        return chatModel.chat(requestBuilder.build()).aiMessage().text();
+        return contentSafetyService.filterGenerated(
+                chatModel.chat(requestBuilder.build()).aiMessage().text(), "team_chat.output");
+    }
+
+    private TeamChatFacts filterTeamFacts(TeamChatFacts facts) {
+        List<TeamChatFacts.Member> members = facts.members().stream().map(member -> new TeamChatFacts.Member(
+                member.userId(), contentSafetyService.filterGenerated(member.displayName(), "team_chat.member"),
+                member.role(), member.nameAvailable())).toList();
+        return new TeamChatFacts(contentSafetyService.filterGenerated(facts.teamName(), "team_chat.team_name"),
+                facts.accessLevel(), contentSafetyService.filterGenerated(
+                facts.personalityConstraint(), "team_chat.team_description"), members, facts.membersAvailable());
     }
 
     private List<ChatMessage> normalizeConversation(List<ChatMessage> prompt) {
@@ -126,7 +160,7 @@ public class TeamChatAssistant {
         try {
             team = teamService.getTeamById(numericTeamId);
         } catch (RuntimeException failure) {
-            log.warn("队伍 {} AI上下文读取队伍资料失败", teamId);
+            log.warn("scene=team_chat.team_context");
             return new TeamChatFacts(null, null, null, List.of(), false);
         }
         if (team == null) return new TeamChatFacts(null, null, null, List.of(), false);
@@ -135,7 +169,7 @@ public class TeamChatAssistant {
         try {
             relations = Objects.requireNonNull(teamService.getTeamMembers(numericTeamId));
         } catch (RuntimeException failure) {
-            log.warn("队伍 {} AI上下文读取成员失败", teamId);
+            log.warn("scene=team_chat.member_context");
             return new TeamChatFacts(team.getName(), team.getAccessLevel(), team.getPersonalityConstraint(), List.of(), false);
         }
         List<Long> userIds = relations.stream().map(TeamMemberRelation::getUserId).filter(Objects::nonNull).distinct().toList();
@@ -148,7 +182,7 @@ public class TeamChatAssistant {
                     }
                 }
             } catch (RuntimeException failure) {
-                log.warn("队伍 {} AI上下文读取成员显示名失败", teamId);
+                log.warn("scene=team_chat.member_names");
             }
         }
         Map<Long, String> roles = new HashMap<>();
@@ -165,7 +199,7 @@ public class TeamChatAssistant {
         try {
             User user = userService.getById(Long.valueOf(userId));
             if (user != null && user.getUsername() != null && !user.getUsername().isBlank()) {
-                return user.getUsername();
+                return contentSafetyService.filterGenerated(user.getUsername(), "team_chat.member");
             }
         } catch (NumberFormatException ignored) {
         }
