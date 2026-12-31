@@ -330,7 +330,7 @@ WebSocket 控制事件为 `AI_CONVERSATION_START` / `AI_CONVERSATION_END`，服�
 │   ├── src/views/                    # 页面视图
 │   ├── src/router/                   # 前端路由
 │   └── vite.config.js                # Vite 代理配置
-├── sql/                              # MySQL 建表脚本，17 文件 / 18 张表
+├── sql/                              # MySQL 建表脚本，18 文件 / 18 张表
 ├── src/main/java/.../Controller/     # REST 控制器
 ├── src/main/java/.../Service/        # 业务服务接口
 ├── src/main/java/.../Service/Impl/   # 业务服务实现
