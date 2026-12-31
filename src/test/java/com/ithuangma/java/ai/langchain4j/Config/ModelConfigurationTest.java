@@ -8,6 +8,8 @@ import dev.langchain4j.model.embedding.EmbeddingModel;
 import dev.langchain4j.store.embedding.EmbeddingStore;
 import dev.langchain4j.store.embedding.inmemory.InMemoryEmbeddingStore;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.ComponentScan;
@@ -54,6 +56,29 @@ class ModelConfigurationTest {
             assertThat(ReflectionTestUtils.getField(chatModel, "apiKey")).isEqualTo("configured-chat-key");
             assertThat(ReflectionTestUtils.getField(streamingModel, "apiKey")).isEqualTo("configured-streaming-key");
         });
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void routesChatAndStreamingModelsToTheConfiguredApi(boolean multimodal) {
+        contextRunner.withPropertyValues(
+                        "langchain4j.community.dashscope.chat-model.is-multimodal-model=" + multimodal,
+                        "langchain4j.community.dashscope.streaming-chat-model.is-multimodal-model=" + multimodal)
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    QwenChatModel chatModel = context.getBean("qwenChatModel", QwenChatModel.class);
+                    QwenStreamingChatModel streamingModel = context.getBean("qwenStreamingChatModel", QwenStreamingChatModel.class);
+                    for (Object model : new Object[]{chatModel, streamingModel}) {
+                        assertThat(ReflectionTestUtils.getField(model, "isMultimodalModel")).isEqualTo(multimodal);
+                        if (multimodal) {
+                            assertThat(ReflectionTestUtils.getField(model, "conv")).isNotNull();
+                            assertThat(ReflectionTestUtils.getField(model, "generation")).isNull();
+                        } else {
+                            assertThat(ReflectionTestUtils.getField(model, "conv")).isNull();
+                            assertThat(ReflectionTestUtils.getField(model, "generation")).isNotNull();
+                        }
+                    }
+                });
     }
 
     @Test

@@ -37,8 +37,8 @@ const selectEmoji = (emoji) => {
 <style scoped>
 .emoji-trigger { width: 44px; height: 44px; padding: 0; margin: 0; flex-shrink: 0; background: #1e293b; border-color: #475569; color: #e2e8f0; border-radius: 10px; font-size: 26px; }
 .emoji-trigger:focus-visible, .emoji-option:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
-.emoji-heading { font-size: 13px; margin-bottom: 10px; color: #475569; }
+.emoji-heading { font-size: 13px; margin-bottom: 10px; color: var(--el-text-color-secondary); }
 .emoji-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; }
 .emoji-option { min-width: 36px; min-height: 38px; padding: 4px; font-size: 23px; background: transparent; border: 0; border-radius: 6px; cursor: pointer; }
-.emoji-option:hover { background: #e0f2fe; }
+.emoji-option:hover { background: var(--el-color-primary-light-9); }
 </style>

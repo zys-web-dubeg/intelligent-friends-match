@@ -10,6 +10,7 @@
         width="min(600px, 94vw)"
         :close-on-click-modal="false"
         class="profile-modal"
+        append-to-body
     >
       <ProfileCompleteness :profile="profileForm" :user="currentUser" :editable="false" preview
         :loading="loading" :error="loadError" @retry="loadProfile" class="editor-completeness" />
@@ -474,178 +475,58 @@ onMounted(() => {
   width: 100%;
 }
 
-/* 弹窗样式 */
-:deep(.profile-modal) {
-  .el-overlay-dialog {
-    background: rgba(0, 0, 0, 0.5);
-  }
+:global(.profile-modal.el-dialog) {
+  --el-dialog-padding-primary: 24px;
+  background: var(--el-bg-color);
+  color: var(--el-text-color-regular);
+}
 
-  .el-dialog {
-    background: linear-gradient(180deg, #0f172a 0%, #1e293b 100%) !important;
-    backdrop-filter: blur(10px);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 16px;
-    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
-  }
+:global(.profile-modal .el-dialog__header) {
+  margin-bottom: 24px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--el-border-color);
+}
 
-  .el-dialog__header {
-    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-    padding: 24px 24px 16px 24px;
-    background: linear-gradient(135deg, rgba(14, 165, 233, 0.1) 0%, rgba(139, 92, 246, 0.1) 100%);
-    border-radius: 15px 15px 0 0;
-  }
+:global(.profile-modal .el-dialog__title) {
+  color: var(--el-text-color-primary);
+  font-size: 18px;
+  font-weight: 600;
+}
 
-  .el-dialog__close {
-    color: #94a3b8;
-  }
+:global(.profile-modal .el-dialog__footer) {
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--el-border-color);
+}
 
-  .el-dialog__close:hover {
-    color: #f1f5f9;
-  }
+:global(.profile-modal .el-form-item),
+.editor-content :deep(.el-form-item) {
+  margin-bottom: 20px;
+}
 
-  .el-dialog__title {
-    color: #f1f5f9;
-    font-size: 18px;
-    font-weight: 700;
-    background: linear-gradient(135deg, #0ea5e9 0%, #8b5cf6 100%);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
-  }
+:global(.profile-modal .el-form-item__label),
+.editor-content :deep(.el-form-item__label) {
+  color: var(--el-text-color-regular);
+  font-weight: 500;
+}
 
-  .el-dialog__body {
-    padding: 24px;
-    background: rgba(15, 23, 42, 0.6);
-  }
+:global(.profile-modal .el-textarea__inner),
+.editor-content :deep(.el-textarea__inner) {
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-family: inherit;
+}
 
-  .el-dialog__footer {
-    border-top: 1px solid rgba(255, 255, 255, 0.1);
-    padding: 16px 24px;
-    background: rgba(15, 23, 42, 0.8);
-    border-radius: 0 0 15px 15px;
-  }
-
-  .el-form-item {
-    margin-bottom: 20px;
-  }
-
-  .el-form-item__label {
-    color: #94a3b8;
-    font-weight: 600;
-    padding-bottom: 8px;
-    font-size: 14px;
-  }
-
-  .el-select, .el-input {
-    width: 100%;
-    
-    .el-input__wrapper {
-      background: rgba(15, 23, 42, 0.6) !important;
-      border: 1px solid rgba(255, 255, 255, 0.15);
-      border-radius: 12px;
-      padding: 8px 12px;
-      transition: all 0.3s ease;
-    }
-
-    .el-input__wrapper.is-focus {
-      border-color: #0ea5e9;
-      box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.2);
-    }
-
-    .el-input__inner {
-      color: #f1f5f9;
-      background: rgba(15, 23, 42, 0.6) !important;
-    }
-
-    .el-textarea__inner {
-      background: rgba(15, 23, 42, 0.6) !important;
-      border: 1px solid rgba(255, 255, 255, 0.15);
-      border-radius: 12px;
-      color: #f1f5f9;
-      padding: 12px;
-      transition: all 0.3s ease;
-      min-height: 80px;
-    }
-
-    .el-textarea__inner:focus {
-      border-color: #0ea5e9;
-      box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.2);
-    }
-    
-    /* 确保下拉选择器也是暗色主题 */
-    .el-select__popper {
-      background: #0f172a;
-      border: 1px solid rgba(255, 255, 255, 0.15);
-      border-radius: 12px;
-    }
-    
-    .el-popper__arrow {
-      background: #0f172a;
-    }
-  }
-
-  .el-button {
-    border-radius: 12px;
-    padding: 10px 20px;
-    font-weight: 600;
-    transition: all 0.3s ease;
-    border: 1px solid transparent;
-  }
-
-  .el-button--primary {
-    background: linear-gradient(135deg, #0ea5e9 0%, #8b5cf6 100%);
-    border: none;
-    color: white;
-  }
-
-  .el-button--primary:hover {
-    background: linear-gradient(135deg, #0284c7 0%, #7c3aed 100%);
-    transform: translateY(-2px);
-    box-shadow: 0 6px 20px rgba(14, 165, 233, 0.4);
-  }
-
-  .el-button--default {
-    background: linear-gradient(135deg, #0ea5e9 0%, #8b5cf6 100%) !important;
-    border: none !important;
-    color: white !important;
-  }
-
-  .el-button--default:hover {
-    background: linear-gradient(135deg, #0284c7 0%, #7c3aed 100%) !important;
-    transform: translateY(-2px);
-    box-shadow: 0 6px 20px rgba(14, 165, 233, 0.4);
-  }
-  
-  /* 修复select下拉选项背景 */
-  .el-select .el-input__wrapper {
-    background: rgba(15, 23, 42, 0.6) !important;
-  }
-  
-  /* 修复选项列表背景 */
-  .el-select-dropdown {
-    background: #0f172a;
-    border: 1px solid rgba(255, 255, 255, 0.15);
-  }
-  
-  .el-select-dropdown__item {
-    background: #0f172a;
-    color: #cbd5e1;
-  }
-  
-  .el-select-dropdown__item.hover, .el-select-dropdown__item:hover {
-    background: rgba(14, 165, 233, 0.2);
-  }
-  
-  .el-select-dropdown__item.selected {
-    background: rgba(14, 165, 233, 0.3);
-    color: #f1f5f9;
-  }
+:global(.profile-modal .el-button) {
+  border-radius: 8px;
 }
 
 /* 内嵌模式样式 */
 .editor-content {
   padding: 20px;
-  background: rgba(15, 23, 42, 0.6);
+  background: var(--el-bg-color);
+  color: var(--el-text-color-regular);
+  border: 1px solid var(--el-border-color);
   border-radius: 16px;
 }
 
@@ -672,7 +553,7 @@ onMounted(() => {
     height: 80px;
     border-radius: 50%;
     object-fit: cover;
-    border: 2px solid #dcdfe6;
+    border: 2px solid var(--el-border-color-dark);
   }
 
   .avatar-preview {
@@ -693,7 +574,8 @@ onMounted(() => {
     width: 80px;
     height: 80px;
     border-radius: 50%;
-    border: 2px dashed #dcdfe6;
+    border: 2px dashed var(--el-border-color-dark);
+    background: var(--el-fill-color-blank);
     display: flex;
     flex-direction: column;
     justify-content: center;
@@ -708,7 +590,7 @@ onMounted(() => {
 
   .avatar-uploader-icon {
     font-size: 28px;
-    color: #8c939d;
+    color: var(--el-text-color-secondary);
     width: 32px;
     height: 32px;
     text-align: center;
@@ -716,14 +598,14 @@ onMounted(() => {
 
   .upload-text {
     font-size: 12px;
-    color: #8c939d;
+    color: var(--el-text-color-secondary);
     margin-top: 4px;
   }
 
   .avatar-tip {
     margin-top: 8px;
     font-size: 12px;
-    color: #909399;
+    color: var(--el-text-color-secondary);
     text-align: center;
   }
 </style>

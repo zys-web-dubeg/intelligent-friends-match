@@ -80,11 +80,39 @@ public class TeamChatAssistant {
             }
         }
         prompt.add(UserMessage.from(senderName(userId, facts) + ": " + message));
-        var requestBuilder = ChatRequest.builder().messages(prompt);
+        var requestBuilder = ChatRequest.builder().messages(normalizeConversation(prompt));
         if (modelName != null && !modelName.isBlank()) {
             requestBuilder.parameters(ChatRequestParameters.builder().modelName(modelName).build());
         }
         return chatModel.chat(requestBuilder.build()).aiMessage().text();
+    }
+
+    private List<ChatMessage> normalizeConversation(List<ChatMessage> prompt) {
+        List<ChatMessage> normalized = new ArrayList<>();
+        StringBuilder leadingAiReplies = new StringBuilder();
+        for (ChatMessage message : prompt) {
+            if (message instanceof AiMessage aiMessage && normalized.size() == 1) {
+                if (!leadingAiReplies.isEmpty()) leadingAiReplies.append("\n\n");
+                leadingAiReplies.append(aiMessage.text());
+                continue;
+            }
+            if (message instanceof UserMessage userMessage && !leadingAiReplies.isEmpty()) {
+                message = UserMessage.from("【群聊历史中的AI回复，对应提问已不在最近记录中，仅供参考】\n" +
+                        leadingAiReplies + "\n\n【成员发言】\n" + userMessage.singleText());
+                leadingAiReplies.setLength(0);
+            }
+            ChatMessage previous = normalized.isEmpty() ? null : normalized.get(normalized.size() - 1);
+            if (previous instanceof UserMessage previousUser && message instanceof UserMessage currentUser) {
+                normalized.set(normalized.size() - 1,
+                        UserMessage.from(previousUser.singleText() + "\n" + currentUser.singleText()));
+            } else if (previous instanceof AiMessage previousAi && message instanceof AiMessage currentAi) {
+                normalized.set(normalized.size() - 1,
+                        AiMessage.from(previousAi.text() + "\n\n" + currentAi.text()));
+            } else {
+                normalized.add(message);
+            }
+        }
+        return normalized;
     }
 
     private TeamChatFacts loadTeamFacts(String teamId) {
