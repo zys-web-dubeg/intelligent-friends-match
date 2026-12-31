@@ -459,24 +459,8 @@ const sendMessage = () => {
     return
   }
 
-  // 立即在界面上显示用户发送的消息
-  const userMessage = {
-    content: content,
-    senderId: user?.id,
-    ...senderDetails(user?.id),
-    senderType: 'USER',
-    timestamp: Date.now(),
-    type: 'MESSAGE',
-    isMine: true
-  }
-  
-  messages.value.push(userMessage)
-  scrollToBottom()
-  
   const sent = wsService.send(content, 'MESSAGE')
   if (!sent) {
-    // 如果发送失败，移除刚添加的消息并显示错误
-    messages.value.pop()
     ElMessage.error('消息发送失败，请检查连接')
   } else {
     inputMessage.value = ''
@@ -613,16 +597,6 @@ onMounted(async () => {
   unbindMessage = wsService.on('message', (data) => {
     const senderId = data.senderId ?? data.senderUserId ?? data.sender_user_id ?? data.sender_id
     const isMine = String(senderId) === String(user?.id)
-    
-    // 检查是否是刚刚发送的消息（避免重复显示）
-    const lastMessage = messages.value[messages.value.length - 1]
-    if (lastMessage && lastMessage.content === data.content && isMine) {
-      // 如果是重复消息，只更新时间戳和类型，不添加新条目
-      lastMessage.timestamp = data.timestamp || Date.now()
-      lastMessage.type = data.type || 'MESSAGE'
-      Object.assign(lastMessage, senderDetails(senderId))
-      return
-    }
     
     // 构建消息对象
     const processedMessage = {
