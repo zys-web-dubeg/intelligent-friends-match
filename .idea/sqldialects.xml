@@ -10,6 +10,7 @@
     <file url="file://$PROJECT_DIR$/sql/statistics.sql" dialect="MySQL" />
     <file url="file://$PROJECT_DIR$/sql/sys_user.sql" dialect="MySQL" />
     <file url="file://$PROJECT_DIR$/sql/team_activity.sql" dialect="MySQL" />
+    <file url="file://$PROJECT_DIR$/sql/team_activity_member.sql" dialect="MySQL" />
     <file url="file://$PROJECT_DIR$/sql/team_announcement.sql" dialect="MySQL" />
     <file url="file://$PROJECT_DIR$/sql/team_member_relation.sql" dialect="MySQL" />
     <file url="file://$PROJECT_DIR$/sql/team_profile.sql" dialect="MySQL" />
